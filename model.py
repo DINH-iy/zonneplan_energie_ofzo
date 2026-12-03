@@ -117,6 +117,11 @@ def fit(prices, weather_rows, cutoff, params, quantiles=(0.1, 0.5, 0.9), *, mark
             x.append(features(ts, index, weather, regional))
             y.append(p)
         matrix = np.asarray(x)
+        # A feature missing from every training row cannot inform a split.
+        # Omit it before binning and reuse the same columns until the next fit.
+        columns = np.flatnonzero(np.any(~np.isnan(matrix), axis=0)).tolist()
+        bundle['feature_columns'] = columns
+        matrix = matrix[:, columns]
         targets = np.asarray(y)
         with threadpool_limits(limits=1):
             for q in quantiles:
@@ -137,6 +142,7 @@ def forecast(bundle, history, weather_rows, origin, start_day, days=7, known=Non
     weather = weather_map(weather_rows, origin)
     # Models written before regional weather used only the original 12 columns.
     regional = market_weather_map(market_rows, origin) if bundle.get('market_weather') else None
+    columns = bundle.get('feature_columns', slice(None))
     result = []
     known = known or {}
     with threadpool_limits(limits=1):
@@ -145,7 +151,8 @@ def forecast(bundle, history, weather_rows, origin, start_day, days=7, known=Non
             times = quarters(day)
             x = [features(ts, index, weather, regional) for ts in times]
             med = [baseline(row, bundle['center']) for row in x]
-            predictions = {q: reg.predict(np.asarray(x)) for q, reg in bundle['models'].items()}
+            matrix = np.asarray(x)[:, columns]
+            predictions = {q: reg.predict(matrix) for q, reg in bundle['models'].items()}
             for i, ts in enumerate(times):
                 p50 = float(predictions[0.5][i]) if 0.5 in predictions else med[i]
                 # Fallback bands are heuristic, not calibrated quantiles.
