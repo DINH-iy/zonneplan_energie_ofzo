@@ -104,6 +104,46 @@ class AppTests(unittest.TestCase):
         with db() as c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM scores').fetchone()[0],1)
 
+    def test_quality_checks_live_estimates_and_pairs_with_as_of_baseline(self):
+        from score import forecast_quality
+        self.seed(12)
+        delivery = self.at.date()-timedelta(days=1)
+        times = quarters(delivery)
+        issue = stamp(midnight(delivery-timedelta(days=2)))+15*3600
+        old = stamp(midnight(delivery-timedelta(days=7)))+15*3600
+        with db() as c:
+            c.execute('UPDATE prices SET price=.4 WHERE ts>=? AND ts<?', (times[0], times[-1]+900))
+            # The second weekly reference only entered the history after issue.
+            c.execute('UPDATE prices SET first_seen=? WHERE ts=?',
+                      (issue+1, quarters(delivery-timedelta(days=7))[2]))
+            c.executemany('INSERT INTO forecasts VALUES(?,?,?,?,?,?)', [
+                (issue, times[0], .25, .35, .45, 'estimate'),
+                (issue, times[1], .4, .4, .4, 'published'),
+                (issue, times[2], .15, .20, .25, 'estimate'),
+                (issue-1, times[0], .1, .1, .1, 'estimate'),
+                (issue, times[0], .05, .1, .15, 'model'),
+                (old, times[0], .3, .35, .4, 'estimate'),
+            ])
+            report = forecast_quality(c, at=self.at)
+        self.assertEqual(set(report), {2, 7})
+        self.assertEqual(report[2]['quarters'], 2)
+        self.assertAlmostEqual(report[2]['mae'], .125)
+        self.assertAlmostEqual(report[2]['coverage'], .5)
+        self.assertEqual(report[2]['paired_quarters'], 1)
+        self.assertAlmostEqual(report[2]['paired_mae'], .05)
+        self.assertAlmostEqual(report[2]['weekly_baseline_mae'], .2)
+        self.assertEqual(report[7]['paired_quarters'], 1)
+
+    def test_crossed_forecast_bounds_preserve_the_fixed_median(self):
+        from unittest.mock import Mock
+        day = self.at.date()+timedelta(days=1)
+        def fixed_model(value):
+            return Mock(predict=Mock(return_value=[value]*len(quarters(day))))
+        bundle = dict(models={.1: fixed_model(.35), .5: fixed_model(.2), .9: fixed_model(.18)},
+                      center=.2, spread=.1)
+        rows = forecast(bundle, {}, [], stamp(self.at), day, days=1)
+        self.assertEqual({(r['p10'], r['p50'], r['p90']) for r in rows}, {(.2, .2, .2)})
+
     def test_no_future_actual_lags_in_blind_recursive_forecast(self):
         tomorrow=self.at.date()+timedelta(days=1)
         history={t:.2 for t in quarters(self.at.date())}

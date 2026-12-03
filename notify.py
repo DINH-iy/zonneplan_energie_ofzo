@@ -132,7 +132,7 @@ def daily(rows, at=None):
         message = (f"⚡ Tomorrow (Zonneplan all-in, {kind}): Cheapest {label(cheap)} "
                    f"(€{cheap['p50']:.3f}/kWh), most expensive {label(expensive)} "
                    f"(€{expensive['p50']:.3f}/kWh). Best {charge_quarters()/4:g}h charge window: {label(cheap)}. "
-                   f"Yesterday's model MAE: {error_text}.")
+                   f"Yesterday's next-day model MAE: {error_text}.")
         if kind == 'ESTIMATE':
             message += f" Window estimated range €{cheap['p10']:.3f}–€{cheap['p90']:.3f}/kWh."
         message += car_message(rows, at)
@@ -190,7 +190,7 @@ def weekly(rows, at=None):
     count = sum(n==len(quarters(d)) for d,n in counts.items() if d<=day)
     message = (f"📊 Next 7 days: average published/estimated €{sum(r['p50'] for r in rows)/len(rows):.3f}/kWh all-in. "
                f"Cheapest window: {label(cheap)}. Most expensive: {label(expensive)}. "
-               f"Model accuracy last 7 days: {error_text}. Total complete days collected: {count}. "
+               f"Next-day model accuracy over the last 7 days: {error_text}. Total complete days collected: {count}. "
                'Future prices and ranges are estimates, not guarantees.')
     enqueue(f'weekly:{day.isocalendar().year}-{day.isocalendar().week}', message,
             at+timedelta(hours=12), at)

@@ -157,10 +157,11 @@ def forecast(bundle, history, weather_rows, origin, start_day, days=7, known=Non
                 p50 = float(predictions[0.5][i]) if 0.5 in predictions else med[i]
                 # Fallback bands are heuristic, not calibrated quantiles.
                 width = bundle['spread'] * (1 + 0.18 * offset)
-                values = sorted([float(predictions[0.1][i]) if 0.1 in predictions else p50-width,
-                                 p50,
-                                 float(predictions[0.9][i]) if 0.9 in predictions else p50+width])
-                result.append(dict(ts=ts, p10=values[0], p50=values[1], p90=values[2],
+                low = float(predictions[0.1][i]) if 0.1 in predictions else p50-width
+                high = float(predictions[0.9][i]) if 0.9 in predictions else p50+width
+                # Independently fitted quantiles can cross. Adjust the bounds
+                # around the median used by the backtest and recursive lags.
+                result.append(dict(ts=ts, p10=min(low, p50), p50=p50, p90=max(high, p50),
                                    source='model' if bundle['models'] else 'baseline'))
             # Update lags after the entire day; average DST duplicates consistently.
             updates = {r['ts']: known.get(r['ts'], r['p50']) for r in result if local(r['ts']).date() == day}

@@ -150,7 +150,18 @@ Each value is an hourly average across its points. Solar averages line up with t
 
 An existing installation with enough price history needs roughly **three weeks** of regional snapshots before testing the regional model, including at least seven usable training days and all 14 validation days. Until then, the current price model runs as usual. `data/forecast.json` shows whether the trained model includes the new inputs in `regional_weather_in_model`. A regional fetch outage does not block the daily forecast. Missing regional inputs are accepted, and the app tracks regional outages separately.
 
-The winner is refit on all eligible history. A trained model uses three `HistGradientBoostingRegressor(loss="quantile")` models at 0.1/0.5/0.9. Crossing outputs are sorted. These are **estimated conditional quantiles**, not calibrated guarantees; multi-step recursive uncertainty may be understated. The baseline's bands are explicitly heuristic. Daily interval coverage in SQLite helps inspect how trustworthy the ranges are. Local weather does not capture European generation, gas prices or outages; seven-day prices remain guesses.
+The winner is refit on all eligible history. A trained model uses three `HistGradientBoostingRegressor(loss="quantile")` models at 0.1/0.5/0.9. If the outputs cross, the bounds are adjusted around the model's median so the center and recursive price lags stay consistent. These are estimated conditional quantiles. The baseline's bands are heuristic, and both need real coverage checks, especially farther ahead.
+
+### Check the accuracy of the charging forecast
+
+The daily and weekly Discord accuracy figures refer to the **blind next-day model**. The forecast used for advice takes published next-day prices into account and uses estimates beyond their coverage. To check how those estimates performed after the real prices came in, run this read-only report on the Pi:
+
+```bash
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
+  /opt/electricity-forecast/score.py --days 56
+```
+
+The report groups saved estimates by lead day, excludes published prices and scores only complete delivery days in the past. It uses the last available issue on each Amsterdam date. The last-week benchmark repeats the same quarter from the previous week, if it had already been collected. The paired columns compare both models on exactly the same quarters. Compare the number of quarters, MAE, how often the published price landed inside the band, and how wide the band was. About 80% of prices should fall within well-calibrated p10–p90 bands. With few days of data, these figures can change substantially from one day to the next.
 
 ## Files and maintenance
 
