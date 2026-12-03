@@ -1,0 +1,159 @@
+# Electricity forecasts + Polestar charging advisor
+
+A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, learns from new data and sends Discord messages. No dashboard, browser, Zonneplan account, OTP or Zonneplan app API is used.
+
+## What you get
+
+- Daily at **15:30 Europe/Amsterdam**: tomorrow's best configurable charging window, most expensive hour, yesterday's model error, and optional car charging recommendations.
+- At most one cheap-window alert per local day: a window starting within two hours and wholly inside the next 24 hours, whose average upper estimate is below the cheapest 15% of the previous 30 complete days. Alerts start only after that history exists.
+- Sunday at **18:00**: next-seven-day summary, seven-day MAE and total complete days collected.
+- After three consecutive days of failed price or weather fetches: a Discord alert. If Discord/internet is also down, delivery retries when connectivity returns, until the message expires. No app can deliver through a total network outage.
+- SQLite history, forecast snapshots, daily MAE/interval coverage and model comparison logs. Published price rows are explicitly distinguished from model estimates.
+
+All ordinary days have 96 quarter-hour intervals. Amsterdam spring/autumn clock changes have **92/100** intervals. Storage uses UTC timestamps; schedules, days, lags and messages use Europe/Amsterdam. Discord window labels include UTC offsets to distinguish repeated hours.
+
+## Raspberry Pi installation
+
+Use **64-bit Raspberry Pi OS Bookworm or newer**, Python 3.10+, internet access and an accurate system clock. A Pi 4/5 with 2 GB+ RAM is suitable; the service limits itself to one numerical CPU thread and 768 MB. Initial backtests may take a few minutes; actual Pi performance has not been measured. An SSD is preferable for long-running data collection.
+
+```bash
+git clone https://github.com/DINH-iy/zonneplan_energie_ofzo.git
+cd zonneplan_energie_ofzo
+bash setup.sh
+sudo nano /opt/electricity-forecast/.env
+```
+
+The installer creates a dedicated unprivileged user, copies the app to `/opt/electricity-forecast`, installs dependencies into a virtual environment and installs the service. It preserves existing data and secrets. It does **not** start the service before you enter your webhook.
+
+## Create your Discord webhook
+
+1. In your Discord server, open the destination text channel's settings.
+2. Select **Integrations → Webhooks → New Webhook**, choose the channel and copy its webhook URL. You need permission to manage webhooks.
+3. In `/opt/electricity-forecast/.env`, set `DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...`.
+4. Save the file. Keep this URL secret: anyone who has it can post to that webhook. `.env` is excluded from Git.
+
+Test, fetch your first prices and start the service:
+
+```bash
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/main.py --test-discord
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/main.py --once
+sudo systemctl enable --now electricity-forecast.service
+sudo systemctl status electricity-forecast.service
+```
+
+The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. Missed past prices cannot be recovered from this today/tomorrow-only API.
+
+After changing `.env`:
+
+```bash
+sudo systemctl restart electricity-forecast
+journalctl -u electricity-forecast -n 50 --no-pager
+sudo tail -n 50 /opt/electricity-forecast/logs/app.log
+```
+
+`logs/app.log` rotates at 2 MB with three backups. SQLite uses WAL, NORMAL synchronization and batched writes; idle ticks do not save heartbeat records. NORMAL mode can lose the latest transaction after power loss; it protects database consistency. Use a reliable power supply. Data files and forecast history grow over time (roughly hundreds of thousands of forecast rows per year); keep the data directory when upgrading.
+
+## Your Polestar 2 commute
+
+Configured defaults:
+
+| Setting | Value |
+| --- | --- |
+| Car | 2021 Polestar 2 Dual Motor |
+| Usable battery | **75 kWh estimate**; adjust for your car/degradation |
+| Home AC charger | **10.6 kW** |
+| Charging efficiency | 90%, configurable |
+| Route | Van der Valk Hotel Almere ↔ Columbuslaan 540, 3526 EP Utrecht |
+| Distance | **65 km each way placeholder**, replace with your actual route/odometer distance |
+| Days | Monday–Friday assumed |
+| Leave home / return home | **07:30 estimate** for your 08:50 arrival / 18:00 return |
+| Base consumption | 22 kWh/100 km estimate |
+| Reserve / charge cap | 20% / 90% |
+
+Confirm `COMMUTE_ONE_WAY_KM`, battery capacity and departure time in `.env`. The route is stored as descriptive context; v1 does not perform road routing, live traffic or destination weather requests. Almere temperature/wind forecasts represent the commute approximately. Cold/heat/wind multipliers plus a 10% margin increase estimated driving consumption; these are configurable engineering heuristics, not measured Polestar physics.
+
+Set the battery percentage when you get home (replace 42 with the actual dashboard value):
+
+```bash
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/main.py --soc 42 --car-plan
+```
+
+This sends refreshed advice to Discord immediately. A webhook only sends messages; it cannot receive battery readings or commands. Manual readings expire after 12 hours by default. When missing or stale, the app continues price messages but refuses to invent a battery level or precise charge target. **Manual mode needs updates; unattended live SoC requires the optional connection below.**
+
+The seven-day optimizer buys energy in the least costly available quarter-hours, respects the charger rate, losses, reserve, battery cap and weekday absence, and deducts outbound/return trip energy. It can buy extra tonight when later days are likely expensive, or recommend waiting when sufficient energy is already available. Future uncertainty is penalized using `p50 + 0.25 × (p90 − p10)`. Published quarters have zero forecast spread. Recommendations list estimated grid kWh, cost and target battery level; a partial quarter may require stopping early. This is advice only: v1 does **not** start/stop the charger or car.
+
+Set `MAX_SOC=100` if you want the planner allowed to recommend a full battery ahead of costly days; otherwise it always respects the 90% cap. A full battery still cannot cover arbitrarily many commutes: energy needs and capacity take priority over price. The plan reports infeasibility if the commute and reserve cannot be met. For preconditioning, use the car's own departure timer; this app does not control cabin/battery heating.
+
+You can slowly adapt the baseline consumption from measured trips:
+
+```bash
+# Example only: 130 km consumed 29 battery kWh.
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/main.py --trip 130 29
+```
+
+This uses an 80/20 moving average; weather multipliers still apply, so use representative mild-weather measurements. The app does not infer actual trip energy from stale SoC.
+
+### Optional automatic battery readings
+
+If you later connect your car to Home Assistant using a maintained Polestar integration, set:
+
+```dotenv
+HA_URL=http://homeassistant.local:8123
+HA_TOKEN=your_home_assistant_long_lived_access_token
+HA_SOC_ENTITY=sensor.your_actual_polestar_battery_entity
+# Optional; use actual entity IDs from your installation:
+HA_CHARGING_ENTITY=
+HA_RANGE_ENTITY=
+```
+
+Entity names vary; none are invented by the app. It reads state via the [Home Assistant REST API](https://developers.home-assistant.io/docs/api/rest/). Only the car connection requires a separate token; price/weather fetching remains public and login-free. The app never sends commands to Home Assistant or stores Polestar login credentials. Car state is read when a charge plan is requested/daily summary is built, not continuously polled. `last_updated` determines freshness; configure a suitable age limit for your integration.
+
+The [community Polestar integration](https://github.com/pypolestar/polestar_api) is not a stable official public vehicle API. Its available sensors can change. Direct Polestar authentication is intentionally outside this v1; manual SoC works without Home Assistant.
+
+## Learning and honest uncertainty
+
+1. Fetch today + tomorrow prices from **only** `https://epexprijzen.nl/api/v1/prices/zonneplan/quarterly`. Store the `t` timestamp and `price` as provided. Never add tax/VAT or convert from €/MWh. Negative prices remain valid. Missing quarters are not interpolated into training labels.
+2. Fetch [Open-Meteo](https://open-meteo.com/en/docs) hourly temperature, wind (m/s), shortwave radiation and cloud cover at 52.37, 5.21. Nine UTC forecast days cover the seven full Amsterdam days starting tomorrow; past two days are also requested for availability. Hourly values are carried across their four quarters, never treated as four independent weather observations. Forecast issue versions are retained.
+3. Score yesterday's blind prediction against the complete actual day, including MAE and range coverage. Published prices are never scored as successful guesses. Missed score days are caught up when their data exists.
+4. Retrain on available history **through today**; tomorrow's published prices are saved for advice but excluded from training targets until tomorrow. This prevents an artificially perfect next-day score.
+5. Predict seven full local days beginning tomorrow. Features: hour, quarter, weekday, weekend, month, yesterday/last-week/same-quarter-seven-day average prices and the four weather fields. Multi-day lag features recurse through earlier predicted days. Missing features use the model's native missing-value handling.
+6. Publish advice with actual published prices taking precedence. The independent blind model series is retained for honest scoring.
+
+**Cold start:** the permitted price API has no history/backfill. The app initially uses same-quarter historical lags with broad heuristic bands; it cannot learn weather effects immediately. No historical prices are fabricated or obtained elsewhere. Without any prices, no usable forecast is issued.
+
+After roughly **28 complete collected days**, the app can evaluate a candidate against its incumbent on **14 rolling-origin validation days**. Each fold fits only earlier targets that had been collected at that time, uses weather forecasts issued by that origin, recursively predicts 1–7 days and scores the available targets through the validation period. Only p50 is trained during comparison. The incumbent configuration is refitted separately at each origin, so its future-trained weights cannot leak into validation. Candidate hyperparameters alternate between two small tree shapes; lower MAE wins and ties keep the incumbent. This compares modeling strategies fairly; it is not a claim that tomorrow's actual error is guaranteed to improve.
+
+The winner is refit on all eligible history. A trained model uses three `HistGradientBoostingRegressor(loss="quantile")` models at 0.1/0.5/0.9. Crossing outputs are sorted. These are **estimated conditional quantiles**, not calibrated guarantees; multi-step recursive uncertainty may be understated. The baseline's bands are explicitly heuristic. Daily interval coverage in SQLite helps inspect how trustworthy the ranges are. Local weather does not capture European generation, gas prices or outages; seven-day prices remain guesses.
+
+## Files and maintenance
+
+- `fetch.py`: public prices and weather, retries and validation.
+- `train.py` / `model.py`: chronological model selection, shared features, recursive forecasts.
+- `predict.py`: seven-day estimates plus `data/forecast.json` for offline inspection.
+- `score.py`: complete-day MAE and interval coverage.
+- `notify.py`: daily/cheap/weekly messages and persistent Discord outbox.
+- `car.py`: manual/optional HA SoC, commute energy and charge optimizer.
+- `main.py`: scheduler, failure tracking, process lock and command-line actions.
+- `common.py`: configuration, SQLite schema, timezone and rotating logs.
+
+No `app.py` is needed: v1 deliberately has no web server or open port 5000. Discord delivery is deduplicated locally; like most webhook senders, an accepted message whose HTTP response is lost can be delivered again after retry. Expired alerts are not replayed. Cheap notifications are capped by local date; manual `--car-plan` messages are user-requested updates, separate from automatic alerts.
+
+For backups while the service is running, use SQLite's backup API rather than copying only the `.sqlite3` file (WAL may hold recent transactions). Back up `data/`, `.env` securely and your custom configuration. Never load someone else's pickle model. To update, stop the service, pull Git changes, rerun `bash setup.sh`, then restart the service. The setup script does not delete old files or data.
+
+Offline tests (no Discord message, car login or live network required):
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Run locally on Windows if desired:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+# Edit .env, then:
+.\.venv\Scripts\python.exe main.py --once
+```
+
+Defaults are designed for a personal, non-commercial installation; check Open-Meteo's usage terms if deploying commercially.
