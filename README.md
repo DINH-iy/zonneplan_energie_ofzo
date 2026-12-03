@@ -51,6 +51,21 @@ journalctl -u electricity-forecast -n 50 --no-pager
 sudo tail -n 50 /opt/electricity-forecast/logs/app.log
 ```
 
+### Check the Pi's internet connection
+
+Run these commands on the Pi. `ip route` should show a `default` route, `getent` should print IP addresses, and both API checks should print HTTP 200.
+
+```bash
+ip route
+getent hosts epexprijzen.nl api.open-meteo.com
+curl -fsS --max-time 15 -o /dev/null -w 'Zonneplan HTTP %{http_code}\n' \
+  'https://epexprijzen.nl/api/v1/prices/zonneplan/quarterly'
+curl -fsS --max-time 15 -o /dev/null -w 'Open-Meteo HTTP %{http_code}\n' \
+  'https://api.open-meteo.com/v1/forecast?latitude=52.37&longitude=5.21&hourly=temperature_2m'
+```
+
+If the domains resolve but `curl` fails, its error distinguishes a connection timeout or certificate problem from an HTTP error. If `curl` is missing, install it with `sudo apt install curl` when the Pi is online.
+
 `logs/app.log` rotates at 2 MB with three backups. SQLite uses WAL, NORMAL synchronization and batched writes; idle ticks do not save heartbeat records. NORMAL mode can lose the latest transaction after power loss; it protects database consistency. Use a reliable power supply. Data files and forecast history grow over time (roughly hundreds of thousands of forecast rows per year); keep the data directory when upgrading.
 
 ## Your Polestar 2 commute
@@ -113,15 +128,27 @@ The [community Polestar integration](https://github.com/pypolestar/polestar_api)
 ## Learning and honest uncertainty
 
 1. Fetch today + tomorrow prices from **only** `https://epexprijzen.nl/api/v1/prices/zonneplan/quarterly`. Store the `t` timestamp and `price` as provided. Never add tax/VAT or convert from €/MWh. Negative prices remain valid. Missing quarters are not interpolated into training labels.
-2. Fetch [Open-Meteo](https://open-meteo.com/en/docs) hourly temperature, wind (m/s), shortwave radiation and cloud cover at 52.37, 5.21. Nine UTC forecast days cover the seven full Amsterdam days starting tomorrow; past two days are also requested for availability. Hourly values are carried across their four quarters, never treated as four independent weather observations. Forecast issue versions are retained.
+2. Fetch [Open-Meteo](https://open-meteo.com/en/docs) hourly temperature, wind (m/s), shortwave radiation and cloud cover at 52.37, 5.21 for Almere. The commute planner uses this local forecast. A separate public batch fetches regional weather for the price model. Nine UTC forecast days cover the seven full Amsterdam days starting tomorrow. Hourly values are carried across four quarters, and forecast versions are retained by issue time.
 3. Score yesterday's blind prediction against the complete actual day, including MAE and range coverage. Published prices are never scored as successful guesses. Missed score days are caught up when their data exists.
 4. Retrain on available history **through today**; tomorrow's published prices are saved for advice but excluded from training targets until tomorrow. This prevents an artificially perfect next-day score.
-5. Predict seven full local days beginning tomorrow. Features: hour, quarter, weekday, weekend, month, yesterday/last-week/same-quarter-seven-day average prices and the four weather fields. Multi-day lag features recurse through earlier predicted days. Missing features use the model's native missing-value handling.
+5. Predict seven full local days beginning tomorrow. The model uses calendar data, same-quarter price lags, Almere weather and, when the regional model wins validation, the three regional weather features below. Multi-day lag features recurse through earlier predicted days. Missing features use the model's native missing-value handling.
 6. Publish advice with actual published prices taking precedence. The independent blind model series is retained for honest scoring.
 
 **Cold start:** the permitted price API has no history/backfill. The app initially uses same-quarter historical lags with broad heuristic bands; it cannot learn weather effects immediately. No historical prices are fabricated or obtained elsewhere. Without any prices, no usable forecast is issued.
 
-After roughly **28 complete collected days**, the app can evaluate a candidate against its incumbent on **14 rolling-origin validation days**. Each fold fits only earlier targets that had been collected at that time, uses weather forecasts issued by that origin, recursively predicts 1–7 days and scores the available targets through the validation period. Only p50 is trained during comparison. The incumbent configuration is refitted separately at each origin, so its future-trained weights cannot leak into validation. Candidate hyperparameters alternate between two small tree shapes; lower MAE wins and ties keep the incumbent. This compares modeling strategies fairly; it is not a claim that tomorrow's actual error is guaranteed to improve.
+After roughly **28 complete collected price days**, the app can evaluate a candidate against its incumbent on **14 rolling-origin validation days**. Each fold fits earlier prices collected by that date and uses weather archived by that origin. It recursively predicts 1–7 days and scores available targets through the validation period. Only p50 is trained during comparison. The incumbent configuration is refitted separately at each origin. Candidate hyperparameters alternate between two small tree shapes, except when first testing regional weather against a trained incumbent of the same shape. Lower MAE wins and ties keep the incumbent.
+
+### Regional price inputs
+
+| Input | Open-Meteo sampling points |
+| --- | --- |
+| Dutch solar irradiance (W/m²) | Zeeland, Flevoland and Groningen |
+| Dutch North Sea wind (m/s at 120 m) | Offshore near Borssele and Hollandse Kust Noord |
+| Northern German wind (m/s at 120 m) | German Bight, Lower Saxony and Schleswig-Holstein |
+
+Each value is an hourly average across its points. Solar averages line up with the hour they describe. These are weather proxies for generation, and their effect on prices is learned from data. The app stores the snapshots in the new `market_weather` table of the existing SQLite database. Upgrading preserves existing price history and Almere weather.
+
+An existing installation with enough price history needs roughly **three weeks** of regional snapshots before testing the regional model, including at least seven usable training days and all 14 validation days. Until then, the current price model runs as usual. `data/forecast.json` shows whether the trained model includes the new inputs in `regional_weather_in_model`. A regional fetch outage does not block the daily forecast. Missing regional inputs are accepted, and the app tracks regional outages separately.
 
 The winner is refit on all eligible history. A trained model uses three `HistGradientBoostingRegressor(loss="quantile")` models at 0.1/0.5/0.9. Crossing outputs are sorted. These are **estimated conditional quantiles**, not calibrated guarantees; multi-step recursive uncertainty may be understated. The baseline's bands are explicitly heuristic. Daily interval coverage in SQLite helps inspect how trustworthy the ranges are. Local weather does not capture European generation, gas prices or outages; seven-day prices remain guesses.
 

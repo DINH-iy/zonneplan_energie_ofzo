@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from random import Random
 from unittest.mock import patch
 
 import common
@@ -62,6 +63,27 @@ class AppTests(unittest.TestCase):
         payload['today'][0]['t']='2020-01-01T00:00:00Z'
         with self.assertRaises(ValueError):
             parse_prices(payload,self.at)
+
+    def test_regional_weather_aligns_solar_and_wind_on_clock_change(self):
+        from fetch import MARKET_WEATHER_GROUPS, parse_market_weather
+        at = datetime(2026, 3, 28, 15, 30, tzinfo=TZ)
+        start = stamp(midnight(at.date()+timedelta(days=1)))
+        end = stamp(midnight(at.date()+timedelta(days=8)))
+        times = list(range(start, end+3600, 3600))
+        payload = []
+        for field, sites in MARKET_WEATHER_GROUPS:
+            for site in sites:
+                index = len(payload)
+                values = [10*index + hour for hour in range(len(times))]
+                payload.append({'hourly': {'time': times, field: values}})
+        rows, complete = parse_market_weather(payload, at)
+        self.assertTrue(complete)
+        self.assertEqual(len(rows), 167)
+        self.assertEqual(rows[0], (stamp(at), start, 11., 35., 60.))
+        payload[0]['hourly']['shortwave_radiation'][1] = None
+        rows, complete = parse_market_weather(payload, at)
+        self.assertFalse(complete)
+        self.assertEqual(rows[0], (stamp(at), start, None, 35., 60.))
 
     def test_scoring_uses_previous_day_blind_forecast_not_published_prices(self):
         self.seed(3)
@@ -134,9 +156,67 @@ class AppTests(unittest.TestCase):
         bundle=fit(prices,weather,stamp(midnight(self.at.date()+timedelta(days=1))),
                    {'max_leaf_nodes':15,'l2_regularization':1.})
         self.assertEqual(set(bundle['models']),{.1,.5,.9})
+        # A saved model from before the regional features has no layout flag.
+        bundle.pop('market_weather')
         rows=forecast(bundle,prices,weather,stamp(self.at),date(2027,3,26))
         self.assertEqual(len(rows),668)  # includes the 92-quarter spring day
         self.assertTrue(all(r['p10']<=r['p50']<=r['p90'] for r in rows))
+
+    def test_regional_model_requires_as_issued_history_and_learns_solar_signal(self):
+        from common import set_state
+        from model import load_history
+        from predict import predict
+
+        random = Random(23)
+        price_rows, weather_rows = [], []
+        for offset in range(31, -1, -1):
+            day = self.at.date()-timedelta(days=offset)
+            issued = stamp(midnight(day))-8*3600
+            hours = sorted({ts // 3600 * 3600 for ts in quarters(day)})
+            for hour in hours:
+                # The synthetic price reacts to an irregular solar signal, so
+                # hour-of-day and price lag features cannot explain it alone.
+                sunny = random.choice([False, True])
+                weather_rows.append((issued, hour, 800. if sunny else 0., 8., 10.))
+                price_rows.extend((ts, .12 if sunny else .45, issued)
+                                  for ts in range(hour, hour+3600, 900))
+        with db() as c:
+            c.executemany('INSERT INTO prices VALUES(?,?,?)', price_rows)
+            # Later revisions for prior days cannot count at historical origins.
+            c.executemany('INSERT INTO market_weather VALUES(?,?,?,?,?)',
+                          [(stamp(self.at), *row[1:]) for row in weather_rows])
+        incumbent = {'max_leaf_nodes': 15, 'l2_regularization': 1.0}
+        set_state('champion_params', incumbent)
+        with patch('train.backtest', return_value=.2) as backtest:
+            waiting = train.train(self.at)
+        self.assertFalse(waiting['market_weather'])
+        self.assertFalse(any(call.args[0].get('market_weather') for call in backtest.call_args_list))
+
+        with db() as c:
+            c.executemany('INSERT INTO market_weather VALUES(?,?,?,?,?)', weather_rows)
+        bundle = train.train(self.at)
+        self.assertTrue(bundle['market_weather'])
+        self.assertEqual(get_state('champion_params'), dict(incumbent, market_weather=True))
+        with db() as c:
+            comparison = c.execute('SELECT * FROM comparisons').fetchone()
+        self.assertLess(comparison['new_mae'], comparison['old_mae'])
+
+        prices, weather = load_history(stamp(self.at))
+        tomorrow = self.at.date()+timedelta(days=1)
+        hour = quarters(tomorrow)[0]
+        regional = dict(issued=stamp(self.at), ts=hour, dutch_solar=0.,
+                        north_sea_wind=8., northern_german_wind=10.)
+        sunny = dict(regional, dutch_solar=800.)
+        late = dict(sunny, issued=stamp(self.at)+1)
+        cloudy_forecast = forecast(bundle, prices, weather, stamp(self.at), tomorrow,
+                                   days=1, market_rows=[regional, late])
+        with db() as c:
+            c.execute('INSERT INTO market_weather VALUES(?,?,?,?,?)', tuple(sunny.values()))
+        with patch('predict.DATA', common.DATA):
+            live = predict(bundle, self.at)
+        self.assertGreater(cloudy_forecast[0]['p50']-live[0]['p50'], .2)
+        exported = json.loads((common.DATA/'forecast.json').read_text(encoding='utf-8'))
+        self.assertTrue(exported['regional_weather_in_model'])
 
     def test_daily_failure_streak_dedup_and_recovery(self):
         from main import failure_tracking
@@ -168,6 +248,13 @@ class AppTests(unittest.TestCase):
         self.assertGreater(commute_kwh(-5,8),commute_kwh(20,1))
         at=datetime(2026,12,6,18,0,tzinfo=TZ) # Sunday before commute week
         record_soc(40,at)
+        monday = at.date()+timedelta(days=1)
+        hours = [stamp(midnight(monday))+h*3600 for h in (7,18)]
+        with db() as c:
+            c.executemany('INSERT INTO weather VALUES(?,?,?,?,?,?)',
+                          [(stamp(at), ts, 10., 3., 0., 100.) for ts in hours])
+            c.executemany('INSERT INTO market_weather VALUES(?,?,?,?,?)',
+                          [(stamp(at), ts, 0., 30., 30.) for ts in hours])
         rows=[]
         for i in range(7*96):
             ts=stamp(at)+900*i
@@ -175,6 +262,7 @@ class AppTests(unittest.TestCase):
             rows.append(dict(ts=ts,p10=p,p50=p,p90=p,source='published'))
         result=plan(rows,at)
         self.assertEqual(result['status'],'ok')
+        self.assertAlmostEqual(result['tomorrow_roundtrip_kwh'], 2*commute_kwh(10,3))
         early=[s for s in result['sessions'] if s['start']<stamp(midnight(date(2026,12,7)))+7*3600]
         self.assertTrue(early)
         self.assertGreater(max(s['target_soc'] for s in early),85)

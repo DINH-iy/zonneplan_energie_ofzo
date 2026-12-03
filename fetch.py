@@ -11,6 +11,12 @@ from common import TZ, db, local, now, quarters, stamp
 
 PRICE_URL = 'https://epexprijzen.nl/api/v1/prices/zonneplan/quarterly'
 WEATHER_URL = 'https://api.open-meteo.com/v1/forecast'
+# In database column order. These are representative weather sampling points.
+MARKET_WEATHER_GROUPS = (
+    ('shortwave_radiation', ((51.50, 3.88), (52.52, 5.72), (53.10, 6.87))),  # Zeeland, Flevoland, Groningen
+    ('wind_speed_120m', ((51.70, 3.00), (52.70, 4.20))),  # Borssele, Hollandse Kust Noord offshore areas
+    ('wind_speed_120m', ((54.00, 7.30), (53.00, 8.35), (54.26, 9.52))),  # German Bight, Lower Saxony, Schleswig-Holstein
+)
 log = logging.getLogger(__name__)
 
 
@@ -94,9 +100,82 @@ def fetch_weather(at=None):
     return required.issubset({row[1] for row in rows})
 
 
+def _site_hours(location, field):
+    """Keep valid observations from a site, treating invalid values as missing."""
+    hourly = location.get('hourly') if isinstance(location, dict) else None
+    if not isinstance(hourly, dict):
+        return {}
+    times, values = hourly.get('time'), hourly.get(field)
+    if not isinstance(times, list) or not isinstance(values, list) or len(times) != len(values):
+        return {}
+    if (any(type(ts) is not int or ts % 3600 for ts in times)
+            or any(a >= b for a, b in zip(times, times[1:]))):
+        return {}
+    # Open-Meteo can return small negative irradiance values near zero. Clip
+    # these to zero, while keeping missing values and invalid wind distinct.
+    solar = field == 'shortwave_radiation'
+    return {ts: max(0.0, float(value)) for ts, value in zip(times, values)
+            if type(value) in (float, int) and math.isfinite(value) and (solar or value >= 0)}
+
+
+def parse_market_weather(payload, at):
+    """Return regional weather rows and whether all seven local days are complete."""
+    location_count = sum(len(sites) for _, sites in MARKET_WEATHER_GROUPS)
+    if not isinstance(payload, list) or len(payload) != location_count:
+        raise ValueError('Expected one weather response per regional location')
+    if any(isinstance(location, dict) and location.get('location_id', index) != index
+           for index, location in enumerate(payload)):
+        raise ValueError('Regional weather locations returned out of order')
+
+    locations = iter(payload)
+    groups = [(field, [_site_hours(next(locations), field) for _ in sites])
+              for field, sites in MARKET_WEATHER_GROUPS]
+    today = at.astimezone(TZ).date()
+    hours = sorted({ts // 3600 * 3600 for offset in range(1, 8)
+                    for ts in quarters(today + timedelta(days=offset))})
+    issued = stamp(at)
+    rows = []
+    complete = True
+    for ts in hours:
+        values = []
+        for field, sites in groups:
+            # Solar stamped at 10:00 is the mean for 09:00–10:00. Wind is instantaneous.
+            sample_time = ts + 3600 if field == 'shortwave_radiation' else ts
+            samples = [site.get(sample_time) for site in sites]
+            if any(sample is None for sample in samples):
+                # Keep the set of sites consistent. The model accepts missing inputs.
+                values.append(None)
+                complete = False
+            else:
+                values.append(sum(samples) / len(samples))
+        if any(value is not None for value in values):
+            rows.append((issued, ts, *values))
+    return rows, complete
+
+
+def fetch_market_weather(at=None):
+    at = at or now()
+    points = [point for _, sites in MARKET_WEATHER_GROUPS for point in sites]
+    params = dict(latitude=','.join(str(lat) for lat, _ in points),
+                  longitude=','.join(str(lon) for _, lon in points),
+                  timezone='UTC', timeformat='unixtime', forecast_days=9,
+                  wind_speed_unit='ms', cell_selection='nearest',
+                  hourly='shortwave_radiation,wind_speed_120m')
+    with session() as client:
+        response = client.get(WEATHER_URL, params=params, timeout=(10, 30))
+        response.raise_for_status()
+        rows, complete = parse_market_weather(response.json(), at)
+    with db() as c:
+        c.executemany('INSERT OR REPLACE INTO market_weather VALUES(?,?,?,?,?)', rows)
+    if not complete:
+        log.warning('Regional weather incomplete: saved %s hours, including partial rows', len(rows))
+    return complete
+
+
 def fetch_all(at=None):
     status = {}
-    for name, function in [('prices', fetch_prices), ('weather', fetch_weather)]:
+    for name, function in [('prices', fetch_prices), ('weather', fetch_weather),
+                           ('market_weather', fetch_market_weather)]:
         try:
             status[name] = function(at)
         except Exception as exc:

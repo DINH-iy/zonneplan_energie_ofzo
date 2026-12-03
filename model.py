@@ -1,17 +1,19 @@
 """Small tabular models and features shared by training and recursive forecasting."""
 import math
+from collections import defaultdict
 from datetime import timedelta
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 from threadpoolctl import threadpool_limits
 
-from common import TZ, db, local, midnight, quarters, stamp
+from common import db, local, midnight, quarters, stamp
 
 FEATURES = ['hour', 'quarter', 'weekday', 'is_weekend', 'month',
             'price_yesterday_same_quarter', 'price_last_week_same_quarter',
             'rolling_7_day_same_quarter', 'wind_speed', 'solar_radiation',
             'temperature', 'cloud_cover']
+MARKET_WEATHER_FEATURES = ('dutch_solar', 'north_sea_wind', 'northern_german_wind')
 
 
 def load_history(cutoff):
@@ -23,12 +25,38 @@ def load_history(cutoff):
     return {r['ts']: r['price'] for r in rows}, [dict(r) for r in weather]
 
 
+def load_market_weather(cutoff, earliest=0):
+    with db() as c:
+        rows = c.execute('SELECT * FROM market_weather WHERE issued<=? AND ts>=? ORDER BY issued',
+                         (cutoff, earliest)).fetchall()
+    return [dict(row) for row in rows]
+
+
 def weather_map(rows, cutoff):
     result = {}
     for r in rows:
         if r['issued'] <= cutoff:
             result[r['ts']] = [r['wind'], r['solar'], r['temperature'], r['cloud']]
     return result
+
+
+def market_weather_map(rows, cutoff):
+    """Use the latest archived regional forecast available at the given origin."""
+    result = {}
+    for row in rows:
+        if row['issued'] <= cutoff:
+            result[row['ts']] = tuple(row[name] if row[name] is not None else math.nan
+                                      for name in MARKET_WEATHER_FEATURES)
+    return result
+
+
+def weather_by_day(rows):
+    # Look up only the forecasts for the target day during training. This keeps
+    # long-running Pi installations from rescanning the entire archive per day.
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[local(row['ts']).date()].append(row)
+    return grouped
 
 
 def price_index(prices):
@@ -41,14 +69,18 @@ def price_index(prices):
     return {key: sum(v) / len(v) for key, v in sums.items()}
 
 
-def features(ts, index, weather):
+def features(ts, index, weather, market_weather=None):
     dt = local(ts)
     lag = [index.get((dt.date() - timedelta(days=d), dt.hour, dt.minute), math.nan)
            for d in range(1, 8)]
     available = [v for v in lag if math.isfinite(v)]
     rolling = sum(available) / len(available) if available else math.nan
-    return [dt.hour, dt.minute // 15, dt.weekday(), int(dt.weekday() >= 5), dt.month,
-            lag[0], lag[6], rolling, *weather.get(ts // 3600 * 3600, [math.nan] * 4)]
+    hour = ts // 3600 * 3600
+    values = [dt.hour, dt.minute // 15, dt.weekday(), int(dt.weekday() >= 5), dt.month,
+              lag[0], lag[6], rolling, *weather.get(hour, (math.nan,) * 4)]
+    if market_weather is not None:
+        values.extend(market_weather.get(hour, (math.nan,) * len(MARKET_WEATHER_FEATURES)))
+    return values
 
 
 def baseline(x, center):
@@ -57,46 +89,61 @@ def baseline(x, center):
     return sum(values) / len(values) if values else center
 
 
-def fit(prices, weather_rows, cutoff, params, quantiles=(0.1, 0.5, 0.9)):
+def fit(prices, weather_rows, cutoff, params, quantiles=(0.1, 0.5, 0.9), *, market_rows=()):
     eligible = {ts: p for ts, p in prices.items() if ts < cutoff}
-    index = price_index(eligible)
-    # A row's weather must have been available before that target day began.
-    maps = {}
-    x, y = [], []
-    for ts, p in sorted(eligible.items()):
-        day = local(ts).date()
-        if day not in maps:
-            maps[day] = weather_map(weather_rows, stamp(midnight(day)))
-        x.append(features(ts, index, maps[day]))
-        y.append(p)
+    y = list(eligible.values())
+    model_params = dict(params or {})
+    use_market_weather = model_params.pop('market_weather', False)
     center = float(np.median(y)) if y else None
     spread = max(0.08, float(np.std(y))) if y else 0.15
-    bundle = dict(models={}, center=center, spread=spread, params=params)
+    bundle = dict(models={}, center=center, spread=spread, params=params,
+                  market_weather=use_market_weather)
     if params is not None and len(y) >= 96 * 14:
+        index = price_index(eligible)
+        almere_by_day = weather_by_day(weather_rows)
+        market_by_day = weather_by_day(market_rows) if use_market_weather else {}
+        current_day = None
+        x, y = [], []
+        for ts, p in sorted(eligible.items()):
+            day = local(ts).date()
+            if day != current_day:
+                # Exclude weather retrieved after the target day began, even if
+                # the provider included that day in a later response.
+                origin = stamp(midnight(day))
+                weather = weather_map(almere_by_day.get(day, ()), origin)
+                regional = (market_weather_map(market_by_day.get(day, ()), origin)
+                            if use_market_weather else None)
+                current_day = day
+            x.append(features(ts, index, weather, regional))
+            y.append(p)
+        matrix = np.asarray(x)
+        targets = np.asarray(y)
         with threadpool_limits(limits=1):
             for q in quantiles:
                 reg = HistGradientBoostingRegressor(
                     loss='quantile', quantile=q, max_iter=65, learning_rate=0.08,
-                    min_samples_leaf=24, early_stopping=False, random_state=42, **params)
-                reg.fit(np.asarray(x), np.asarray(y))
+                    min_samples_leaf=24, early_stopping=False, random_state=42, **model_params)
+                reg.fit(matrix, targets)
                 bundle['models'][q] = reg
     return bundle
 
 
-def forecast(bundle, history, weather_rows, origin, start_day, days=7, known=None):
+def forecast(bundle, history, weather_rows, origin, start_day, days=7, known=None, *, market_rows=()):
     """Predict a day at a time; future lag features use earlier model predictions."""
     if bundle['center'] is None:
         return []
     # Never allow actual future prices into model-only forecasts or backtests.
     index = price_index({ts: p for ts, p in history.items() if ts < stamp(midnight(start_day))})
     weather = weather_map(weather_rows, origin)
+    # Models written before regional weather used only the original 12 columns.
+    regional = market_weather_map(market_rows, origin) if bundle.get('market_weather') else None
     result = []
     known = known or {}
     with threadpool_limits(limits=1):
         for offset in range(days):
             day = start_day + timedelta(days=offset)
             times = quarters(day)
-            x = [features(ts, index, weather) for ts in times]
+            x = [features(ts, index, weather, regional) for ts in times]
             med = [baseline(row, bundle['center']) for row in x]
             predictions = {q: reg.predict(np.asarray(x)) for q, reg in bundle['models'].items()}
             for i, ts in enumerate(times):

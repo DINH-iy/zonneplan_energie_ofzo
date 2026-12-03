@@ -3,8 +3,8 @@ import json
 import os
 from datetime import timedelta
 
-from common import DATA, TZ, db, now, stamp
-from model import forecast, load_history
+from common import DATA, TZ, db, midnight, now, stamp
+from model import forecast, load_history, load_market_weather
 from train import load_model
 
 
@@ -14,10 +14,12 @@ def predict(bundle=None, at=None):
     bundle = bundle or load_model()
     prices, weather = load_history(issued)
     day = at.astimezone(TZ).date() + timedelta(days=1)
+    market_rows = (load_market_weather(issued, earliest=stamp(midnight(day)))
+                   if bundle.get('market_weather') else ())
     # Model-only output excludes tomorrow's published prices and is honest to score.
-    blind = forecast(bundle, prices, weather, issued, day)
+    blind = forecast(bundle, prices, weather, issued, day, market_rows=market_rows)
     # Advice may use published prices as lags, improving subsequent-day estimates.
-    advised = forecast(bundle, prices, weather, issued, day, known=prices)
+    advised = forecast(bundle, prices, weather, issued, day, known=prices, market_rows=market_rows)
     for row in advised:
         if row['ts'] in prices:
             row.update(p10=prices[row['ts']], p50=prices[row['ts']],
@@ -30,7 +32,9 @@ def predict(bundle=None, at=None):
                        for r in blind + advised])
     document = dict(issued=at.isoformat(), timezone='Europe/Amsterdam',
                     unit='EUR/kWh all-in', mode='trained quantiles' if bundle['models']
-                    else 'cold start: heuristic bands', quarters=advised)
+                    else 'cold start: heuristic bands',
+                    regional_weather_in_model=bool(bundle['models'] and bundle.get('market_weather')),
+                    quarters=advised)
     temp = DATA / 'forecast.tmp'
     temp.write_text(json.dumps(document, indent=2), encoding='utf-8')
     os.replace(temp, DATA / 'forecast.json')

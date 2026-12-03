@@ -45,8 +45,11 @@ def daily_job(at=None):
     predict(bundle, at)
     daily(advice_rows(at), at)
     flush()
+    # Regional weather is optional during outages. Track its failure streak but
+    # avoid rerunning the whole job hourly when only that input is unavailable.
+    complete = all(success for source, success in status.items() if source != 'market_weather')
     set_state('daily_attempt', dict(day=at.astimezone(TZ).date().isoformat(),
-                                    at=stamp(at), complete=all(status.values())))
+                                    at=stamp(at), complete=complete))
     log.info('Daily job finished; source health: %s', status)
 
 

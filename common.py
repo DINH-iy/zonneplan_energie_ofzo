@@ -84,6 +84,9 @@ def init_db():
           issued INTEGER NOT NULL, ts INTEGER NOT NULL, temperature REAL, wind REAL,
           solar REAL, cloud REAL, PRIMARY KEY(issued,ts));
         CREATE INDEX IF NOT EXISTS weather_time ON weather(ts,issued);
+        CREATE TABLE IF NOT EXISTS market_weather(
+          issued INTEGER NOT NULL, ts INTEGER NOT NULL, dutch_solar REAL,
+          north_sea_wind REAL, northern_german_wind REAL, PRIMARY KEY(issued,ts));
         CREATE TABLE IF NOT EXISTS forecasts(
           issued INTEGER NOT NULL, ts INTEGER NOT NULL, p10 REAL NOT NULL,
           p50 REAL NOT NULL, p90 REAL NOT NULL, source TEXT NOT NULL,
