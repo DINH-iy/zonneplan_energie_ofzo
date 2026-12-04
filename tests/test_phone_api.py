@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import common
 import phone_api
+from car import plan as car_plan
 from common import UTC, get_state, init_db, set_state, stamp
 
 
@@ -87,6 +88,20 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(readings, [42, 42, 42])
         self.assertEqual(vehicle.call_count, 2)
         self.assertNotIn('sensitive provider text', '\n'.join(logs.output))
+
+    def test_below_reserve_charges_immediately_even_when_later_is_cheaper(self):
+        start = self.at + timedelta(minutes=15)
+        rows = [dict(ts=stamp(start) + 900*i, p50=.40 if i == 0 else .10, p10=.10, p90=.40)
+                for i in range(12)]
+        settings = {'CAR_USABLE_KWH': '75', 'CHARGER_KW': '10.6', 'CHARGE_EFFICIENCY': '.90',
+                    'RESERVE_SOC': '20', 'MAX_SOC': '90', 'COMMUTE_DAYS': '0,1,2,3,4',
+                    'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00'}
+        with patch.dict(os.environ, settings):
+            result = car_plan(rows, start, reading={'soc': 5, 'stale': False})
+
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['sessions'][0]['start'], stamp(start))
+        self.assertAlmostEqual(result['sessions'][0]['target_soc'], 20)
 
     def test_loopback_endpoints_require_bearer_and_validate_device_token(self):
         token = secrets.token_urlsafe(32)

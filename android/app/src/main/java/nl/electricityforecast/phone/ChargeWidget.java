@@ -41,8 +41,11 @@ public final class ChargeWidget extends AppWidgetProvider {
                 : snapshot.observedText(now, false));
         String window = snapshot == null ? "" : snapshot.chargeWindow(now);
         if (window.isEmpty()) {
-            window = !connected ? "Set up in the app" : snapshot != null && snapshot.recommendationExpired(now)
-                    ? "Tap Refresh for a new plan" : "No charge window yet";
+            window = "No charge window yet";
+            if (!connected) window = "Set up in the app";
+            else if (snapshot != null && (snapshot.recommendationExpired(now)
+                    || (snapshot.batteryIsStale(now) && !snapshot.stale))) window = "Tap Refresh for a new plan";
+            else if (snapshot != null && snapshot.plan != null) window = snapshot.plan;
         }
         views.setTextViewText(R.id.widget_window, window);
         views.setTextViewText(R.id.widget_status, message.isEmpty() ? "Charge window" : message);

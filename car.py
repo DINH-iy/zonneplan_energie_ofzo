@@ -168,12 +168,19 @@ def plan(rows, at=None, *, reading=None):
     # SoC after every quarter must stay above reserve and below configured limit.
     # Permit initial SoC above the cap, while preventing additional overfilling.
     upper = np.maximum(limit, initial-demand)
+    minimum = np.full(n, reserve)
+    if initial < reserve:
+        # If already below reserve, require the earliest physically possible recovery.
+        # The reserve still applies after the first trip, when energy has been used.
+        before_trip = demand == 0
+        reachable = initial + efficiency * np.cumsum([available for _, available in bounds])
+        minimum[before_trip] = np.minimum(reserve, reachable[before_trip])
     solution = linprog(costs, A_ub=vstack([lower, -lower], format='csr'),
-                       b_ub=np.concatenate([upper-initial+demand, initial-demand-reserve]),
+                       b_ub=np.concatenate([upper-initial+demand, initial-demand-minimum]),
                        bounds=bounds, method='highs')
     if not solution.success:
-        return dict(status='Cannot meet commute + reserve with configured charger/availability. '
-                           'Charge as soon as possible and check route, battery and public charging.', car=car)
+        return dict(status='Charge as soon as possible. The planned trips and reserve exceed available energy. '
+                           'Check the route, battery reading and public charging options.', car=car)
     soc = initial + efficiency * np.cumsum(solution.x) - demand
     sessions = []
     for i, grid in enumerate(solution.x):
