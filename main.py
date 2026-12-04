@@ -1,12 +1,11 @@
 """Headless daemon: one daily job, minute checks, bounded network timeouts."""
 import argparse
-import json
 import logging
 import signal
 import threading
 from datetime import datetime, timedelta
 
-from common import TZ, db, get_state, init_db, now, set_state, setup_logging, stamp
+from common import TZ, db, get_state, init_db, local, now, set_state, setup_logging, stamp
 
 log = logging.getLogger(__name__)
 STOP = threading.Event()
@@ -25,7 +24,7 @@ def failure_tracking(status, at):
         set_state(f'fetch_health:{source}', state)
         if state['count'] >= 3:
             enqueue(f'fetch-alert:{source}:{day}',
-                    f'⚠️ {source} fetch failed on {state["count"]} consecutive days. '
+                    f'**Data fetch issue**\n{source} fetch failed on {state["count"]} consecutive days. '
                     'Forecast/charging advice may be stale. Check Pi logs and internet.',
                     at+timedelta(days=1), at)
 
@@ -80,6 +79,12 @@ def tick(at=None):
     if has_pending and stamp(at)-pending >= 300:
         set_state('last_delivery_attempt', stamp(at))
         flush(at)
+    # Feedback collection is optional and cannot prevent forecast delivery.
+    from feedback import poll
+    try:
+        poll(at)
+    except Exception:
+        log.exception('Could not update Discord reaction totals')
 
 
 def acquire_lock():
@@ -106,12 +111,30 @@ def acquire_lock():
     return handle
 
 
+def show_car_status():
+    from car import vehicle
+
+    car = vehicle()
+    if car is None:
+        raise SystemExit('No battery reading available. Check the car credentials or enter a reading with --soc.')
+    measured = local(car['updated'])
+    freshness = 'stale' if car['stale'] else 'within configured age limit'
+    print(f"Battery {car['soc']:.1f}% ({car['source']}, measured {measured:%d %b %H:%M %Z}, {freshness})")
+    for key, label, unit in [('charging', 'Charge status', ''), ('range_km', 'Reported range', ' km'),
+                             ('minutes_to_full', 'Reported time to full', ' min')]:
+        if car.get(key) is not None:
+            print(f'{label}: {car[key]}{unit}')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Headless NL electricity + Polestar charging advisor')
     parser.add_argument('--once', action='store_true', help='Run full daily job now and exit')
     parser.add_argument('--soc', type=float, help='Record current battery percent; no network needed')
     parser.add_argument('--trip', nargs=2, type=float, metavar=('KM', 'KWH'), help='Learn from measured trip consumption')
     parser.add_argument('--car-plan', action='store_true', help='Send updated car advice to Discord')
+    parser.add_argument('--car-status', action='store_true', help='Read and display the latest battery status')
+    parser.add_argument('--daily-preview', action='store_true', help='Display the daily summary without posting')
+    parser.add_argument('--weekly-preview', action='store_true', help='Display the weekly summary without posting')
     parser.add_argument('--test-discord', action='store_true')
     args = parser.parse_args()
     setup_logging()
@@ -125,6 +148,17 @@ def main():
         from car import record_trip
         record_trip(*args.trip)
         print('Measured trip saved; consumption estimate updated')
+    if args.car_status:
+        show_car_status()
+    if args.daily_preview or args.weekly_preview:
+        from notify import advice_rows, format_daily, format_weekly
+
+        at = now()
+        rows = advice_rows(at)
+        if args.daily_preview:
+            print(format_daily(rows, at))
+        if args.weekly_preview:
+            print(format_weekly(rows, at))
     if args.car_plan:
         from notify import advice_rows, car_message, enqueue, flush
         at = now()
@@ -133,10 +167,11 @@ def main():
     if args.test_discord:
         from notify import enqueue, flush
         at = now()
-        enqueue(f'test:{stamp(at)}', '⚡ Electricity advisor connected. Prices use all-in €/kWh; times Europe/Amsterdam.',
+        enqueue(f'test:{stamp(at)}', 'Electricity advisor connected. Prices are all-in €/kWh. Times are Europe/Amsterdam.',
                 at+timedelta(hours=1), at)
         flush(at)
-    if any([args.soc is not None, args.trip, args.car_plan, args.test_discord]) and not args.once:
+    if any([args.soc is not None, args.trip, args.car_plan, args.car_status, args.daily_preview,
+            args.weekly_preview, args.test_discord]) and not args.once:
         return
     lock = acquire_lock()
     if args.once:

@@ -51,7 +51,7 @@ def accuracy(days=7, at=None):
     return sum(r['mae'] * r['samples'] for r in rows) / count if count else None
 
 
-def forecast_quality(connection, days=56, at=None):
+def forecast_quality(connection, days=56, at=None, *, complete_estimates_only=False):
     """Score as-issued estimates, with one run per local issue day and lead."""
     today = (at or now()).astimezone(TZ).date()
     start = today - timedelta(days=days)
@@ -74,7 +74,7 @@ def forecast_quality(connection, days=56, at=None):
     complete_days = {day for day, by_ts in actual.items()
                      if day >= start and set(by_ts) == set(quarters(day))}
 
-    samples = defaultdict(list)
+    samples = defaultdict(lambda: defaultdict(list))
     rows = connection.execute('''SELECT issued,ts,p10,p50,p90 FROM forecasts
                                 WHERE ts>=? AND ts<? AND source='estimate' ''', (lower, upper))
     for issued, ts, p10, p50, p90 in rows:
@@ -84,19 +84,27 @@ def forecast_quality(connection, days=56, at=None):
         if (daily_issues.get(issue_day) != issued or not 1 <= lead <= 7
                 or delivery.date() not in complete_days):
             continue
-        price = actual[delivery.date()][ts]
+        price = actual[delivery.date()].get(ts)
+        if price is None:
+            continue
         last_week = delivery.date() - timedelta(days=7)
         # A baseline may use only quotes that had already been collected. The
         # repeated autumn quarter uses the mean of the available matching quotes.
         reference = [p for p, seen in seasonal[last_week, delivery.hour, delivery.minute] if seen <= issued]
         baseline_error = abs(mean(reference) - price) if reference else None
-        samples[lead].append((abs(p50-price), p10 <= price <= p90, p90-p10, baseline_error))
+        samples[lead][delivery.date()].append((abs(p50-price), p10 <= price <= p90, p90-p10, baseline_error))
 
     result = {}
-    for lead, values in sorted(samples.items()):
+    for lead, delivery_days in sorted(samples.items()):
+        complete = {day for day, entries in delivery_days.items() if len(entries) == len(actual[day])}
+        values = [entry for day, entries in delivery_days.items()
+                  if day in complete or not complete_estimates_only for entry in entries]
+        if not values:
+            continue
         paired = [(error, baseline) for error, _, _, baseline in values if baseline is not None]
         result[lead] = dict(quarters=len(values), mae=mean(v[0] for v in values),
                             coverage=mean(v[1] for v in values), width=mean(v[2] for v in values),
+                            complete_days=len(complete),
                             paired_quarters=len(paired),
                             paired_mae=mean(v[0] for v in paired) if paired else None,
                             weekly_baseline_mae=mean(v[1] for v in paired) if paired else None)

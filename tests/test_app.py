@@ -26,7 +26,9 @@ class AppTests(unittest.TestCase):
         self.at = datetime(2026, 12, 3, 15, 30, tzinfo=TZ)
         self.env = patch.dict(os.environ, {'CHARGER_KW':'10.6','CAR_USABLE_KWH':'75',
                              'COMMUTE_ONE_WAY_KM':'65','MAX_SOC':'90','CHARGE_HOURS':'3',
-                             'HA_URL':'','HA_TOKEN':'','HA_SOC_ENTITY':''})
+                             'HA_URL':'','HA_TOKEN':'','HA_SOC_ENTITY':'',
+                             'POLESTAR_CLIENT_ID':'','POLESTAR_CLIENT_SECRET':'',
+                             'POLESTAR_ACCOUNT_ID':'','POLESTAR_VIN':''})
         self.env.start()
         init_db()
 
@@ -308,7 +310,7 @@ class AppTests(unittest.TestCase):
         self.assertGreater(max(s['target_soc'] for s in early),85)
         self.assertTrue(all(s['target_soc']<=90.001 for s in result['sessions']))
         stale=plan(rows,at+timedelta(hours=13))
-        self.assertIn('stale',stale['status'])
+        self.assertIn('out of date',stale['status'])
 
     def test_scheduler_still_runs_at_1530_after_early_boot(self):
         from main import tick
@@ -330,6 +332,99 @@ class AppTests(unittest.TestCase):
                 flush(self.at)
                 self.assertEqual(post.call_count,1)
                 self.assertEqual(post.call_args.kwargs['json']['allowed_mentions'],{'parse':[]})
+
+    def test_daily_preview_once_per_window_without_icons(self):
+        from notify import format_daily
+
+        at = datetime(2026, 12, 4, 15, 30, tzinfo=TZ)
+        rows = []
+        for ts in quarters(at.date()+timedelta(days=1)):
+            hour, minute = local(ts).hour, local(ts).minute
+            mins = 60*hour + minute
+            price = .399 if 180 <= mins < 360 else .546 if 1035 <= mins < 1095 else .46
+            rows.append(dict(ts=ts, p10=price, p50=price, p90=price, source='published'))
+        text = format_daily(rows, at)
+        self.assertIn('**Saturday, 5 December**\n', text)
+        self.assertIn('**Cheapest 3 h** 03:00–06:00 at €0.399/kWh', text)
+        self.assertIn('**Most expensive hour** 17:15–18:15 at €0.546/kWh', text)
+        self.assertEqual(text.count('03:00–06:00'), 1)
+        self.assertIn('**Polestar**\nBattery reading unavailable.', text)
+        self.assertNotRegex(text, '[⚡🚗👍👎]')
+
+    def test_weekly_accuracy_waits_for_complete_delivery_days_by_lead(self):
+        from notify import format_weekly, weekly
+
+        self.seed(30)
+        forecasts = []
+        for offset in range(1, 15):
+            delivery = self.at.date()-timedelta(days=offset)
+            for lead in (2, 7):
+                issue = stamp(midnight(delivery-timedelta(days=lead)))+15*3600
+                times = quarters(delivery)
+                if offset == 14 and lead == 7:
+                    times = times[:-1]  # A partial D+7 estimate cannot finish the warmup.
+                forecasts.extend((issue, ts, .10, .25, .40, 'estimate') for ts in times)
+        with db() as c:
+            c.executemany('INSERT INTO forecasts VALUES(?,?,?,?,?,?)', forecasts)
+        rows = [dict(ts=ts, p10=.10, p50=.25, p90=.40, source='estimate')
+                for offset in range(1, 8) for ts in quarters(self.at.date()+timedelta(days=offset))]
+        text = format_weekly(rows, self.at)
+        for offset in range(1, 8):
+            day = self.at.date()+timedelta(days=offset)
+            self.assertIn(f'{day:%a %d %b}', text)
+        self.assertIn('2 days ahead: €', text)
+        self.assertIn('7 days ahead: collecting data (13/14 days).', text)
+        self.assertLess(len(text), 1950)
+        self.assertNotRegex(text, '[📊👍👎]')
+        weekly(rows, self.at)
+        with patch('notify.format_weekly') as format_again:
+            weekly(rows, self.at+timedelta(minutes=1))
+        format_again.assert_not_called()
+
+    def test_webhook_records_and_refreshes_aggregate_feedback(self):
+        from feedback import poll
+        from notify import enqueue, flush
+
+        config = {'DISCORD_WEBHOOK_URL': 'https://discord.com/api/webhooks/123/fake', 'DISCORD_FEEDBACK': '1'}
+        enqueue('daily:sample', 'A forecast', self.at+timedelta(hours=1), self.at)
+        with patch.dict(os.environ, config), patch('notify.requests.post') as post, patch('feedback.requests.get') as get:
+            post.return_value.json.return_value = {'id': '456'}
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {'reactions': [
+                {'emoji': {'name': '👍🏻'}, 'count': 2}, {'emoji': {'name': '👎'}, 'count': 1},
+                {'emoji': {'name': 'unrelated'}, 'count': 500}]}
+            flush(self.at)
+            poll(self.at)
+            poll(self.at+timedelta(minutes=1))
+            get.assert_called_once()
+            self.assertTrue(get.call_args.args[0].endswith('/messages/456'))
+        with db() as c:
+            self.assertEqual(tuple(c.execute('SELECT thumbs_up,thumbs_down FROM feedback').fetchone()), (2, 1))
+
+    def test_polestar_reads_official_battery_measurement_and_keeps_newer_manual_value(self):
+        from car import record_soc, vehicle
+        from polestar import BASE_URL, read_battery
+
+        config = {'POLESTAR_CLIENT_ID': 'client-id', 'POLESTAR_CLIENT_SECRET': 'fake-secret',
+                  'POLESTAR_ACCOUNT_ID': 'account-id', 'POLESTAR_VIN': ''}
+        vin = 'LPSVSEDE1ML000001'
+        measured = self.at-timedelta(hours=2)
+        with patch.dict(os.environ, config), patch('polestar.requests.post') as post, patch('polestar.requests.get') as get:
+            post.return_value.status_code = get.return_value.status_code = 200
+            post.return_value.json.return_value = {'accessToken': 'fake-token'}
+            get.return_value.json.side_effect = [{'data': [vin]}, {'data': {
+                'timestamp': {'seconds': str(stamp(measured))}, 'batteryChargeLevelPercentage': 42,
+                'estimatedDistanceToEmptyKm': 140, 'chargingStatusV2': 'CHARGING_STATUS_V2_CHARGING',
+                'estimatedChargingTimeToFullMinutes': 95,
+            }}]
+            reading = read_battery(self.at)
+            self.assertEqual((reading['soc'], reading['updated'], reading['charging']), (42, stamp(measured), 'Charging'))
+            self.assertTrue(post.call_args.args[0].startswith(BASE_URL))
+            self.assertEqual(post.call_args.kwargs['json']['scope'], 'pdp-telemetry/battery')
+            self.assertEqual(get.call_args.kwargs['headers']['x-client-id'], 'account-id')
+        record_soc(55, self.at-timedelta(hours=1))
+        with patch('car.read_battery', return_value=reading):
+            self.assertEqual(vehicle(self.at)['soc'], 55)
 
 
 if __name__=='__main__':

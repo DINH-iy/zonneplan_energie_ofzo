@@ -7,7 +7,8 @@ import numpy as np
 import requests
 
 from common import TZ, charge_quarters, db, local, midnight, now, quarters, stamp
-from score import accuracy
+from feedback import enabled as feedback_enabled, remember as remember_feedback
+from score import accuracy, forecast_quality
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ def flush(at=None):
             break
         with db() as c:
             c.execute('UPDATE outbox SET sent=? WHERE key=?', (stamp(at), row['key']))
+            remember_feedback(c, row['key'], response, at)
 
 
 def window(rows, count, cheapest=True):
@@ -61,9 +63,19 @@ def window(rows, count, cheapest=True):
     return (min if cheapest else max)(candidates, key=lambda w: w['p50']) if candidates else None
 
 
+def window_time(w):
+    start, end = local(w['start']), local(w['end'])
+    # Show timezone abbreviations when the clock changes or a local hour repeats.
+    ambiguous = any(dt.replace(fold=0).utcoffset() != dt.replace(fold=1).utcoffset()
+                    for dt in (start, end))
+    clock = '%H:%M %Z' if ambiguous or start.utcoffset() != end.utcoffset() else '%H:%M'
+    end_day = f'{end:%a} ' if start.date() != end.date() else ''
+    return f'{start:{clock}}–{end_day}{end:{clock}}'
+
+
 def label(w):
-    # Include date and offset: two 02:00s on autumn DST day are unambiguous.
-    return f"{local(w['start']):%a %d %b %H:%M %z}–{local(w['end']):%H:%M %z}"
+    start = local(w['start'])
+    return f'{start:%a} {start.day} {start:%b}, {window_time(w)}'
 
 
 def advice_rows(at=None):
@@ -88,55 +100,69 @@ def car_message(rows, at):
         result = plan(rows, at)
     except Exception:
         log.exception('Car planner failed')
-        return '\n🚗 Car plan unavailable; check logs/configuration.'
+        return '**Polestar**\nCharging plan unavailable. Check the Pi logs.'
     if result['status'] != 'ok':
-        return '\n🚗 ' + result['status']
+        return '**Polestar**\n' + result['status']
     car = result['car']
-    text = f"\n🚗 Polestar: {car['soc']:.0f}% ({car['source']}, {local(car['updated']):%H:%M})."
+    battery = f"Battery {car['soc']:.0f}% (read at {local(car['updated']):%d %b %H:%M})."
     if car.get('charging'):
-        text += f" Charging: {car['charging']}."
+        battery += f" {car['charging']}."
     if car.get('range_km'):
-        text += f" Reported range: {car['range_km']} km."
-    text += f" Tomorrow's estimated commute: {result['tomorrow_roundtrip_kwh']:.1f} kWh incl. weather + margin."
+        battery += f" Reported range: {car['range_km']} km."
+    if car.get('minutes_to_full'):
+        battery += f" Reported time to full: {car['minutes_to_full']:g} min."
+    lines = ['**Polestar**', battery]
+    if result['tomorrow_roundtrip_kwh'] > 0:
+        lines.append(f"Estimated commute energy tomorrow: {result['tomorrow_roundtrip_kwh']:.1f} kWh.")
     sessions = result['sessions']
     departure_day = at.astimezone(TZ).date()+timedelta(days=1)
     tonight = [s for s in sessions if local(s['start']).date() <= departure_day
                and s['start'] < stamp(midnight(departure_day))+12*3600]
     if tonight:
-        text += '\nRecommended charging (partial slots possible):'
+        from car import number
+
+        lines.append('Recommended charging:')
         for s in tonight[:4]:
-            from car import number
             duration=s['grid_kwh']/number('CHARGER_KW',10.6)
-            text += f"\n• {label(s)}: {s['grid_kwh']:.1f} kWh (~{duration:.1f}h), ~€{s['cost']:.2f}, target ~{s['target_soc']:.0f}%."
+            lines.append(f"- {label(s)} · {s['grid_kwh']:.1f} kWh (~{duration:.1f} h), "
+                         f"about €{s['cost']:.2f}, target {s['target_soc']:.0f}%.")
         if len(tonight)>4:
-            text += f"\n• Plus {len(tonight)-4} short sessions; full plan saved locally."
+            lines.append(f"- {len(tonight)-4} additional sessions are saved on the Pi.")
     else:
-        text += '\nEnough battery for the next departure; cheaper charging can wait.'
-    text += '\n'+result['reason']+' Estimates may change. Advice only.'
+        lines.append('Enough battery for the next departure. Charging can wait.')
+    if result['reason'].startswith('Charge ahead:'):
+        lines.append(result['reason'])
     from common import set_state
     set_state('car_plan', result)
-    return text
+    return '\n'.join(lines)
+
+
+def format_daily(rows, at):
+    tomorrow = at.astimezone(TZ).date() + timedelta(days=1)
+    target = [r for r in rows if local(r['ts']).date() == tomorrow]
+    duration = charge_quarters()
+    cheap, expensive = window(target, duration), window(target, 4, False)
+    lines = [f'**{tomorrow:%A}, {tomorrow.day} {tomorrow:%B}**']
+    if not cheap or not expensive or {r['ts'] for r in target} != set(quarters(tomorrow)):
+        return '\n'.join(lines + ['Zonneplan prices are incomplete. A charging window is unavailable.'])
+    source = 'Published prices' if all(r['source'] == 'published' for r in target) else 'Includes forecast estimates'
+    lines.extend([f'Zonneplan · {source} · all-in €/kWh · Amsterdam time', '',
+                  f"**Cheapest {duration/4:g} h** {window_time(cheap)} at €{cheap['p50']:.3f}/kWh",
+                  f"**Most expensive hour** {window_time(expensive)} at €{expensive['p50']:.3f}/kWh"])
+    if not cheap['published']:
+        lines.append(f"Estimated cheapest window range: €{cheap['p10']:.3f}–€{cheap['p90']:.3f}/kWh.")
+    error = accuracy(1, at)
+    if error is not None:
+        lines.append(f'Yesterday’s next-day forecast missed by €{error:.3f}/kWh on average.')
+    lines.extend(['', car_message(rows, at)])
+    if feedback_enabled():
+        lines.extend(['', 'React with thumbs up or thumbs down to rate this advice.'])
+    return '\n'.join(lines)
 
 
 def daily(rows, at=None):
     at = at or now()
-    tomorrow = at.astimezone(TZ).date()+timedelta(days=1)
-    target = [r for r in rows if local(r['ts']).date()==tomorrow]
-    cheap, expensive = window(target, charge_quarters()), window(target, 4, False)
-    if not cheap or not expensive or {r['ts'] for r in target} != set(quarters(tomorrow)):
-        message = '⚠️ Tomorrow forecast unavailable/incomplete; no charging price advice. All prices are all-in €/kWh.'
-    else:
-        kind = 'published' if all(r['source']=='published' for r in target) else 'ESTIMATE'
-        error = accuracy(1, at)
-        error_text = f'€{error:.3f}/kWh' if error is not None else 'not available yet'
-        message = (f"⚡ Tomorrow (Zonneplan all-in, {kind}): Cheapest {label(cheap)} "
-                   f"(€{cheap['p50']:.3f}/kWh), most expensive {label(expensive)} "
-                   f"(€{expensive['p50']:.3f}/kWh). Best {charge_quarters()/4:g}h charge window: {label(cheap)}. "
-                   f"Yesterday's next-day model MAE: {error_text}.")
-        if kind == 'ESTIMATE':
-            message += f" Window estimated range €{cheap['p10']:.3f}–€{cheap['p90']:.3f}/kWh."
-        message += car_message(rows, at)
-    enqueue(f'daily:{at.astimezone(TZ).date()}', message, at+timedelta(hours=20), at)
+    enqueue(f'daily:{at.astimezone(TZ).date()}', format_daily(rows, at), at+timedelta(hours=20), at)
 
 
 def cheap_alert(rows, at=None):
@@ -163,34 +189,91 @@ def cheap_alert(rows, at=None):
         return
     wait = max(0, (w['start']-stamp(at))/3600)
     kind = 'published' if w['published'] else 'estimated'
-    text = (f"🔋 CHEAP WINDOW in {wait:.1f}h: {label(w)}, {kind} "
+    text = (f"**Cheap charging window in {wait:.1f} h**\n{label(w)} · {kind} "
             f"€{w['p10']:.3f}–€{w['p90']:.3f}/kWh all-in. Below historical {percentile:g}th percentile. "
             'Good time to charge if needed.')
     enqueue(f'cheap:{at.astimezone(TZ).date()}', text,
             datetime.fromtimestamp(w['start']+900, TZ), at)
 
 
+def format_weekly(rows, at):
+    """Build the same weekly update for Discord delivery or a local preview."""
+    day = at.astimezone(TZ).date()
+    with db() as c:
+        quality = forecast_quality(c, days=56, at=at, complete_estimates_only=True)
+        counts = {}
+        for r in c.execute('SELECT ts FROM prices WHERE ts<?', (stamp(midnight(day+timedelta(days=1))),)):
+            date = local(r['ts']).date()
+            counts[date] = counts.get(date, 0) + 1
+        feedback = None
+        if feedback_enabled():
+            feedback = c.execute('''SELECT COALESCE(SUM(feedback.thumbs_up), 0),
+                                           COALESCE(SUM(feedback.thumbs_down), 0)
+                                    FROM feedback JOIN outbox ON outbox.key=feedback.notification_key
+                                    WHERE outbox.sent>=?''', (stamp(at)-7*86400,)).fetchone()
+    count = sum(n == len(quarters(date)) for date, n in counts.items())
+    duration = charge_quarters()
+    lines = ['**Zonneplan outlook for the next 7 days**',
+             f'Daily average and cheapest {duration/4:g} h window · all-in €/kWh · Amsterdam time', '']
+    outlook = {}
+    for r in rows:
+        outlook.setdefault(local(r['ts']).date(), {})[r['ts']] = r
+    full_rows = []
+    complete_outlook_days = 0
+    for offset in range(1, 8):
+        date = day + timedelta(days=offset)
+        expected = set(quarters(date))
+        entries = outlook.get(date, {})
+        date_text = f'{date:%a %d %b}'
+        if entries.keys() != expected:
+            lines.append(f'{date_text}: forecast unavailable or incomplete.')
+            continue
+        prices = list(entries.values())
+        full_rows.extend(prices)
+        complete_outlook_days += 1
+        average = sum(r['p50'] for r in prices) / len(prices)
+        published = sum(r['source'] == 'published' for r in prices)
+        kind = 'published' if published == len(prices) else 'mixed' if published else 'estimate'
+        summary = f'{date_text}: €{average:.3f} avg ({kind})'
+        cheap = window(prices, duration)
+        if cheap:
+            summary += f" · {window_time(cheap)} at €{cheap['p50']:.3f}"
+        lines.append(summary)
+    if full_rows:
+        average = sum(r['p50'] for r in full_rows) / len(full_rows)
+        lines.append(f'Outlook average across {complete_outlook_days} complete days: €{average:.3f}/kWh.')
+        cheapest, peak = window(full_rows, duration), window(full_rows, 4, False)
+        if cheapest and peak:
+            lines.append(f'Best: {label(cheapest)}. Peak: {label(peak)}.')
+
+    min_days = 14
+    lines.extend(['', '**Accuracy of estimates · last 56 delivery days**',
+                  f'Average miss and range hits, after {min_days} complete days per lead.'])
+    for lead in range(2, 8):
+        result = quality.get(lead, {})
+        days = result.get('complete_days', 0)
+        if days < min_days:
+            lines.append(f'{lead} days ahead: collecting data ({days}/{min_days} days).')
+        else:
+            lines.append(f"{lead} days ahead: €{result['mae']:.3f}/kWh miss · "
+                         f"{result['coverage']:.0%} inside p10–p90 · {days} days.")
+    error = accuracy(7, at)
+    error_text = f'€{error:.3f}/kWh miss' if error is not None else 'not available yet'
+    lines.append(f'Blind next-day check (last 7 days): {error_text}. Price days collected: {count}.')
+    if feedback is not None:
+        if sum(feedback):
+            lines.append(f'Recent ratings: {feedback[0]} thumbs up and {feedback[1]} thumbs down.')
+        lines.append('React with thumbs up or thumbs down to rate this outlook.')
+    return '\n'.join(lines)
+
+
 def weekly(rows, at=None):
     at = at or now()
-    if not rows:
-        return
-    # Report the NEXT seven local days, not the remaining sliver of today.
-    day = at.astimezone(TZ).date()
-    rows = [r for r in rows if day < local(r['ts']).date() <= day+timedelta(days=7)]
-    cheap, expensive = window(rows, charge_quarters()), window(rows, 4, False)
-    if not cheap or not expensive:
-        return
-    error = accuracy(7, at)
-    error_text = f'€{error:.3f}/kWh MAE' if error is not None else 'not available yet'
+    year, week, _ = at.astimezone(TZ).date().isocalendar()
+    key = f'weekly:{year}-{week}'
     with db() as c:
-        counts = {}
-        for r in c.execute('SELECT ts FROM prices'):
-            d = local(r['ts']).date()
-            counts[d] = counts.get(d,0)+1
-    count = sum(n==len(quarters(d)) for d,n in counts.items() if d<=day)
-    message = (f"📊 Next 7 days: average published/estimated €{sum(r['p50'] for r in rows)/len(rows):.3f}/kWh all-in. "
-               f"Cheapest window: {label(cheap)}. Most expensive: {label(expensive)}. "
-               f"Next-day model accuracy over the last 7 days: {error_text}. Total complete days collected: {count}. "
-               'Future prices and ranges are estimates, not guarantees.')
-    enqueue(f'weekly:{day.isocalendar().year}-{day.isocalendar().week}', message,
-            at+timedelta(hours=12), at)
+        # The Sunday scheduler can run again before midnight, even if delivery
+        # is pending. Skip the history scan once this week's message is queued.
+        if c.execute('SELECT 1 FROM outbox WHERE key=?', (key,)).fetchone():
+            return
+    enqueue(key, format_weekly(rows, at), at+timedelta(hours=12), at)

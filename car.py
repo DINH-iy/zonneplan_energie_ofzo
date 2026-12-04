@@ -1,4 +1,6 @@
 """Read-only vehicle telemetry and a seven-day commute/charging cost planner."""
+import json
+import logging
 import math
 import os
 from datetime import datetime, timedelta
@@ -10,6 +12,9 @@ from scipy.sparse import tril, vstack
 
 from common import TZ, db, get_state, local, now, set_state, stamp
 from model import weather_map
+from polestar import PolestarError, read_battery
+
+log = logging.getLogger(__name__)
 
 
 def number(key, default):
@@ -25,10 +30,7 @@ def record_soc(soc, at=None):
     set_state('car_soc', dict(soc=soc, updated=stamp(at or now()), source='manual'))
 
 
-def vehicle(at=None):
-    """Optional HA bridge; credentials stay in .env, never use Zonneplan login."""
-    at = at or now()
-    result = get_state('car_soc')
+def home_assistant_reading():
     url, token, entity = [os.getenv(k, '') for k in
                           ['HA_URL', 'HA_TOKEN', 'HA_SOC_ENTITY']]
     if url and token and entity:
@@ -49,10 +51,36 @@ def vehicle(at=None):
                                          headers={'Authorization': f'Bearer {token}'}, timeout=10)
                     if extra.ok:
                         result[label] = extra.json().get('state')
-            set_state('car_soc', result)
+            return result
         except (requests.RequestException, ValueError, KeyError, TypeError):
-            # Cached data is usable only inside the same explicit freshness limit.
-            pass
+            log.warning('Home Assistant battery reading unavailable')
+    return None
+
+
+def vehicle(at=None):
+    """Use the newest Polestar, Home Assistant, or manual measurement."""
+    at = at or now()
+    try:
+        direct = read_battery(at)
+    except PolestarError as exc:
+        log.warning('%s', exc)
+        direct = None
+    received = [reading for reading in (direct, home_assistant_reading())
+                if reading and 0 < reading['updated'] <= stamp(at)]
+    if received:
+        # A manual entry may arrive while the network requests are in progress.
+        # Compare and update under one short transaction after all network reads.
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            stored = c.execute("SELECT value FROM state WHERE key='car_soc'").fetchone()
+            cached = json.loads(stored[0]) if stored else None
+            if cached and cached['updated'] <= stamp(at):
+                received.append(cached)
+            result = max(received, key=lambda reading: reading['updated'])
+            if result != cached:
+                c.execute("INSERT OR REPLACE INTO state VALUES('car_soc',?)", (json.dumps(result),))
+    else:
+        result = get_state('car_soc')
     if result:
         result['stale'] = not 0 <= stamp(at)-result['updated'] <= number('SOC_MAX_AGE_HOURS', 12)*3600
     return result
@@ -90,8 +118,10 @@ def clock(value):
 def plan(rows, at=None):
     at = at or now()
     car = vehicle(at)
-    if not car or car['stale']:
-        return dict(status='Battery level missing/stale: enter current SoC with --soc; no charge target issued.')
+    if not car:
+        return dict(status='Battery reading unavailable. Connect the car for a charging plan.')
+    if car['stale']:
+        return dict(status='Battery reading is out of date. Refresh it for a charging plan.')
     cap = number('CAR_USABLE_KWH', 75)
     power = number('CHARGER_KW', 10.6)
     efficiency = number('CHARGE_EFFICIENCY', .90)

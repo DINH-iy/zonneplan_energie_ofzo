@@ -103,6 +103,9 @@ def init_db():
         CREATE TABLE IF NOT EXISTS outbox(
           key TEXT PRIMARY KEY, message TEXT NOT NULL, created INTEGER NOT NULL,
           expires INTEGER NOT NULL, sent INTEGER);
+        CREATE TABLE IF NOT EXISTS feedback(
+          notification_key TEXT PRIMARY KEY, message_id TEXT NOT NULL, expires INTEGER NOT NULL,
+          checked INTEGER, thumbs_up INTEGER NOT NULL DEFAULT 0, thumbs_down INTEGER NOT NULL DEFAULT 0);
         ''')
 
 

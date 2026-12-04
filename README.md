@@ -6,7 +6,7 @@ A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in impor
 
 - Daily at **15:30 Europe/Amsterdam**: tomorrow's best configurable charging window, most expensive hour, yesterday's model error, and optional car charging recommendations.
 - At most one cheap-window alert per local day: a window starting within two hours and wholly inside the next 24 hours, whose average upper estimate is below the cheapest 15% of the previous 30 complete days. Alerts start only after that history exists.
-- Sunday at **18:00**: next-seven-day summary, seven-day MAE and total complete days collected.
+- Sunday at **18:00**: all seven days of the outlook, including each day's average and cheapest charging window. It also shows how far-ahead estimates performed once enough days can be scored.
 - After three consecutive days of failed price or weather fetches: a Discord alert. If Discord/internet is also down, delivery retries when connectivity returns, until the message expires. No app can deliver through a total network outage.
 - SQLite history, forecast snapshots, daily MAE/interval coverage and model comparison logs. Published price rows are explicitly distinguished from model estimates.
 
@@ -41,7 +41,14 @@ sudo systemctl enable --now electricity-forecast.service
 sudo systemctl status electricity-forecast.service
 ```
 
-The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. Missed past prices cannot be recovered from this today/tomorrow-only API.
+The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. Missed past prices cannot be recovered from this today/tomorrow-only API. The seven-day forecast is generated daily, beginning tomorrow in Amsterdam time. Discord's daily message focuses on tomorrow, and the Sunday message shows the full outlook.
+
+Preview the weekly message on the Pi at any time:
+
+```bash
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
+  /opt/electricity-forecast/main.py --weekly-preview
+```
 
 After changing `.env`:
 
@@ -108,7 +115,30 @@ sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/ele
 
 This uses an 80/20 moving average; weather multipliers still apply, so use representative mild-weather measurements. The app does not infer actual trip energy from stale SoC.
 
-### Optional automatic battery readings
+### Automatic battery readings from the Polestar Data Portal
+
+For eligible EU/EEA cars, the Pi can read the battery directly from the [Polestar Data Portal](https://data-portal.polestar.com/). Home Assistant is optional. The Zonneplan and weather feeds keep using the same public APIs.
+
+1. Sign in to the portal with the Polestar ID linked to your car. Open **Data Portal API → Credential** and create a credential with battery telemetry access (`pdp-telemetry/battery`). Select your car if asked.
+2. Copy the **App client ID**, **Client secret**, and **Expected x-client-id header** (the account ID). If the credential lists more than one car, set `POLESTAR_VIN` to yours.
+3. Use `sudo nano /opt/electricity-forecast/.env` on the Pi and set these entries. Keep the values private.
+
+```dotenv
+POLESTAR_CLIENT_ID=
+POLESTAR_CLIENT_SECRET=
+POLESTAR_ACCOUNT_ID=
+POLESTAR_VIN=
+```
+
+```bash
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
+  /opt/electricity-forecast/main.py --car-status
+sudo systemctl restart electricity-forecast
+```
+
+The status command shows the battery percentage and when the car measured it. Range, charging status and time to full are displayed when the car reports them. The portal may give the last reading the car uploaded while parked. The app checks the measurement age against `SOC_MAX_AGE_HOURS` and will request a fresh manual reading when needed. Check the credential's expiry date in the portal and replace it before it expires.
+
+### Alternative automatic readings from Home Assistant
 
 If you later connect your car to Home Assistant using a maintained Polestar integration, set:
 
@@ -121,9 +151,7 @@ HA_CHARGING_ENTITY=
 HA_RANGE_ENTITY=
 ```
 
-Entity names vary; none are invented by the app. It reads state via the [Home Assistant REST API](https://developers.home-assistant.io/docs/api/rest/). Only the car connection requires a separate token; price/weather fetching remains public and login-free. The app never sends commands to Home Assistant or stores Polestar login credentials. Car state is read when a charge plan is requested/daily summary is built, not continuously polled. `last_updated` determines freshness; configure a suitable age limit for your integration.
-
-The [community Polestar integration](https://github.com/pypolestar/polestar_api) is not a stable official public vehicle API. Its available sensors can change. Direct Polestar authentication is intentionally outside this v1; manual SoC works without Home Assistant.
+Entity names vary. The app reads state via the [Home Assistant REST API](https://developers.home-assistant.io/docs/api/rest/) and uses Home Assistant's `last_updated` in this mode. Car state is read when you request it or when a charge plan is built. When multiple ways to read the battery are configured, the latest usable reading wins.
 
 ## Learning and honest uncertainty
 
@@ -154,7 +182,7 @@ The winner is refit on all eligible history. A trained model uses three `HistGra
 
 ### Check the accuracy of the charging forecast
 
-The daily and weekly Discord accuracy figures refer to the **blind next-day model**. The forecast used for advice takes published next-day prices into account and uses estimates beyond their coverage. To check how those estimates performed after the real prices came in, run this read-only report on the Pi:
+The daily Discord accuracy figure is for the **blind next-day model**. Sunday's Discord message includes a separate section for days **2–7 ahead**. Each lead starts showing its most recent 56 days of average absolute price error and p10–p90 coverage when at least **14 complete estimated delivery days** have been scored. Published quotes and incomplete delivery days are excluded. The blind next-day figure remains separate. For a more detailed report including the last-week benchmark, run this read-only command on the Pi:
 
 ```bash
 sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
@@ -162,6 +190,10 @@ sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
 ```
 
 The report groups saved estimates by lead day, excludes published prices and scores only complete delivery days in the past. It uses the last available issue on each Amsterdam date. The last-week benchmark repeats the same quarter from the previous week, if it had already been collected. The paired columns compare both models on exactly the same quarters. Compare the number of quarters, MAE, how often the published price landed inside the band, and how wide the band was. About 80% of prices should fall within well-calibrated p10–p90 bands. With few days of data, these figures can change substantially from one day to the next.
+
+### Give feedback in Discord
+
+Add a 👍 or 👎 reaction to a new daily or weekly message to rate how useful the advice was. The Pi checks total reaction counts on its own recent messages every two hours through the same webhook. Everyone who can react in that channel contributes to the total. The app stores the totals locally and can show recent votes in the weekly message. Forecast training still learns from published Zonneplan prices, so a vote about whether advice fit your schedule cannot alter the price labels. To turn collection off, set `DISCORD_FEEDBACK=0` in `.env` and restart the service.
 
 ## Files and maintenance
 
