@@ -26,6 +26,7 @@ class AppTests(unittest.TestCase):
         self.at = datetime(2026, 12, 3, 15, 30, tzinfo=TZ)
         self.env = patch.dict(os.environ, {'CHARGER_KW':'10.6','CAR_USABLE_KWH':'75',
                              'COMMUTE_ONE_WAY_KM':'65','MAX_SOC':'90','CHARGE_HOURS':'3',
+                             'NOTIFICATION_CHANNEL':'discord',
                              'HA_URL':'','HA_TOKEN':'','HA_SOC_ENTITY':'',
                              'POLESTAR_CLIENT_ID':'','POLESTAR_CLIENT_SECRET':'',
                              'POLESTAR_ACCOUNT_ID':'','POLESTAR_VIN':''})

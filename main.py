@@ -5,7 +5,7 @@ import signal
 import threading
 from datetime import datetime, timedelta
 
-from common import TZ, db, get_state, init_db, local, now, set_state, setup_logging, stamp
+from common import TZ, db, get_state, init_db, local, notification_channel, now, set_state, setup_logging, stamp
 
 log = logging.getLogger(__name__)
 STOP = threading.Event()
@@ -14,6 +14,7 @@ STOP = threading.Event()
 def failure_tracking(status, at):
     from notify import enqueue
     day = at.astimezone(TZ).date()
+    channel = notification_channel()
     for source, success in status.items():
         state = get_state(f'fetch_health:{source}', dict(last=None, count=0))
         if success:
@@ -23,26 +24,33 @@ def failure_tracking(status, at):
             state = dict(last=day.isoformat(), count=state['count']+1 if state['last']==yesterday else 1)
         set_state(f'fetch_health:{source}', state)
         if state['count'] >= 3:
-            enqueue(f'fetch-alert:{source}:{day}',
-                    f'**Data fetch issue**\n{source} fetch failed on {state["count"]} consecutive days. '
-                    'Forecast/charging advice may be stale. Check Pi logs and internet.',
-                    at+timedelta(days=1), at)
+            key = f'fetch-alert:{source}:{day}'
+            expires = at+timedelta(days=1)
+            if channel == 'whatsapp':
+                from wa_templates import alert_variables
+                from whatsapp_service import queue
+
+                queue(key, at, expires, template='alert', variables=alert_variables(source, state['count']))
+            elif channel == 'discord':
+                enqueue(key, f'**Data fetch issue**\n{source} fetch failed on {state["count"]} consecutive days. '
+                        'Forecast/charging advice may be stale. Check Pi logs and internet.', expires, at)
 
 
-def daily_job(at=None):
+def daily_job(at=None, *, summarize=True):
     at = at or now()
     from fetch import fetch_all
     from score import score
     from train import train
     from predict import predict
     from notify import advice_rows, daily, flush
-    log.info('Starting daily fetch → score → train → predict → Discord job')
+    log.info('Starting daily fetch → score → train → predict job')
     status = fetch_all(at)
     failure_tracking(status, at)
     score(at)
     bundle = train(at)
     predict(bundle, at)
-    daily(advice_rows(at), at)
+    if summarize:
+        daily(advice_rows(at), at)
     flush()
     # Regional weather is optional during outages. Track its failure streak but
     # avoid rerunning the whole job hourly when only that input is unavailable.
@@ -65,12 +73,14 @@ def tick(at=None):
             previous and due and not previous['complete'] and stamp(at)-previous['at']>=3600):
         # Record the attempt first, so repeated internal errors do not hammer APIs.
         set_state('daily_attempt', dict(day=day, at=stamp(at), complete=False))
-        daily_job(at)
+        daily_job(at, summarize=due)
     from notify import advice_rows, cheap_alert, flush, weekly
     rows = advice_rows(at)
     cheap_alert(rows, at)
     if dt.weekday()==6 and (dt.hour,dt.minute)>=(18,0):
         weekly(rows, at)
+    if notification_channel() != 'discord':
+        return
     # Persist a retry deadline; no writes on idle minute ticks.
     pending = get_state('last_delivery_attempt', 0)
     with db() as c:
@@ -131,7 +141,7 @@ def main():
     parser.add_argument('--once', action='store_true', help='Run full daily job now and exit')
     parser.add_argument('--soc', type=float, help='Record current battery percent; no network needed')
     parser.add_argument('--trip', nargs=2, type=float, metavar=('KM', 'KWH'), help='Learn from measured trip consumption')
-    parser.add_argument('--car-plan', action='store_true', help='Send updated car advice to Discord')
+    parser.add_argument('--car-plan', action='store_true', help='Show the current plan (send it if using Discord)')
     parser.add_argument('--car-status', action='store_true', help='Read and display the latest battery status')
     parser.add_argument('--daily-preview', action='store_true', help='Display the daily summary without posting')
     parser.add_argument('--weekly-preview', action='store_true', help='Display the weekly summary without posting')
@@ -162,9 +172,15 @@ def main():
     if args.car_plan:
         from notify import advice_rows, car_message, enqueue, flush
         at = now()
-        enqueue(f'car:{stamp(at)}', car_message(advice_rows(at), at), at+timedelta(hours=1), at)
-        flush(at)
+        message = car_message(advice_rows(at), at)
+        if notification_channel() == 'discord':
+            enqueue(f'car:{stamp(at)}', message, at+timedelta(hours=1), at)
+            flush(at)
+        else:
+            print(message.replace('**', ''))
     if args.test_discord:
+        if notification_channel() != 'discord':
+            parser.exit(1, 'Discord is disabled. To test WhatsApp, text charge to the advisor number.\n')
         from notify import enqueue, flush
         at = now()
         enqueue(f'test:{stamp(at)}', 'Electricity advisor connected. Prices are all-in €/kWh. Times are Europe/Amsterdam.',
@@ -175,7 +191,9 @@ def main():
         return
     lock = acquire_lock()
     if args.once:
-        daily_job()
+        at = now()
+        dt = at.astimezone(TZ)
+        daily_job(at, summarize=(dt.hour, dt.minute) >= (15, 30))
         return
     for name in ['SIGTERM','SIGINT']:
         signal.signal(getattr(signal,name), lambda *_: STOP.set())

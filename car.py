@@ -27,7 +27,14 @@ def number(key, default):
 def record_soc(soc, at=None):
     if not math.isfinite(soc) or not 0 <= soc <= 100:
         raise ValueError('Battery level must be 0–100 percent')
-    set_state('car_soc', dict(soc=soc, updated=stamp(at or now()), source='manual'))
+    reading = dict(soc=soc, updated=stamp(at or now()), source='manual')
+    with db() as c:
+        # A queued phone message may be older than a more recent measurement.
+        c.execute('BEGIN IMMEDIATE')
+        stored = c.execute("SELECT value FROM state WHERE key='car_soc'").fetchone()
+        if not stored or json.loads(stored[0])['updated'] <= reading['updated']:
+            c.execute("INSERT OR REPLACE INTO state VALUES('car_soc',?)", (json.dumps(reading),))
+    return reading
 
 
 def home_assistant_reading():
@@ -115,13 +122,13 @@ def clock(value):
     return h*60+m
 
 
-def plan(rows, at=None):
+def plan(rows, at=None, *, reading=None):
     at = at or now()
-    car = vehicle(at)
+    car = reading if reading is not None else vehicle(at)
     if not car:
         return dict(status='Battery reading unavailable. Connect the car for a charging plan.')
     if car['stale']:
-        return dict(status='Battery reading is out of date. Refresh it for a charging plan.')
+        return dict(status='Battery reading is out of date. Refresh it for a charging plan.', car=car)
     cap = number('CAR_USABLE_KWH', 75)
     power = number('CHARGER_KW', 10.6)
     efficiency = number('CHARGE_EFFICIENCY', .90)

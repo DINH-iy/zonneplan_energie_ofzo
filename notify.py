@@ -1,4 +1,4 @@
-"""Discord-only output, with persistent deduplication and a retryable outbox."""
+"""Format the advisor's notifications and queue them for the selected channel."""
 import logging
 import os
 from datetime import datetime, timedelta
@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import requests
 
-from common import TZ, charge_quarters, db, local, midnight, now, quarters, stamp
+from common import TZ, charge_quarters, db, local, midnight, notification_channel, now, quarters, stamp
 from feedback import enabled as feedback_enabled, remember as remember_feedback
 from score import accuracy, forecast_quality
 
@@ -20,6 +20,8 @@ def enqueue(key, message, expires, at=None):
 
 
 def flush(at=None):
+    if notification_channel() != 'discord':
+        return
     at = at or now()
     url = os.getenv('DISCORD_WEBHOOK_URL', '').strip()
     if not url:
@@ -102,6 +104,11 @@ def car_message(rows, at):
         log.exception('Car planner failed')
         return '**Polestar**\nCharging plan unavailable. Check the Pi logs.'
     if result['status'] != 'ok':
+        reading = result.get('car')
+        if reading and reading.get('stale'):
+            measured = local(reading['updated'])
+            hint = ' Send charge with the battery percentage shown in the car.' if notification_channel() == 'whatsapp' else ''
+            return f"**Polestar**\nLast battery reading: {reading['soc']:g}% at {measured:%d %b %H:%M}. It is out of date.{hint}"
         return '**Polestar**\n' + result['status']
     car = result['car']
     battery = f"Battery {car['soc']:.0f}% (read at {local(car['updated']):%d %b %H:%M})."
@@ -155,17 +162,33 @@ def format_daily(rows, at):
     if error is not None:
         lines.append(f'Yesterday’s next-day forecast missed by €{error:.3f}/kWh on average.')
     lines.extend(['', car_message(rows, at)])
-    if feedback_enabled():
+    if notification_channel() == 'discord' and feedback_enabled():
         lines.extend(['', 'React with thumbs up or thumbs down to rate this advice.'])
     return '\n'.join(lines)
 
 
 def daily(rows, at=None):
     at = at or now()
-    enqueue(f'daily:{at.astimezone(TZ).date()}', format_daily(rows, at), at+timedelta(hours=20), at)
+    key = f'daily:{at.astimezone(TZ).date()}'
+    expires = at+timedelta(hours=20)
+    channel = notification_channel()
+    if channel == 'whatsapp':
+        from wa_templates import daily_variables
+        from whatsapp_service import queue
+
+        with db() as c:
+            if c.execute('SELECT 1 FROM whatsapp_outbox WHERE key=?', (key,)).fetchone():
+                return
+        variables = daily_variables(rows, at, car_message(rows, at), next_day_mae=accuracy(1, at))
+        queue(key, at, expires, template='daily', variables=variables)
+    elif channel == 'discord':
+        enqueue(key, format_daily(rows, at), expires, at)
 
 
 def cheap_alert(rows, at=None):
+    channel = notification_channel()
+    if channel == 'off':
+        return
     at = at or now()
     upcoming = [r for r in rows if stamp(at) <= r['ts'] < stamp(at)+24*3600]
     w = window(upcoming, charge_quarters())
@@ -187,17 +210,24 @@ def cheap_alert(rows, at=None):
     threshold = float(np.percentile(values, percentile))
     if w['p90'] >= threshold:
         return
+    key = f'cheap:{at.astimezone(TZ).date()}'
+    expires = datetime.fromtimestamp(w['start']+900, TZ)
+    if channel == 'whatsapp':
+        from wa_templates import cheap_variables
+        from whatsapp_service import queue
+
+        queue(key, at, expires, template='cheap', variables=cheap_variables(w, at, percentile))
+        return
     wait = max(0, (w['start']-stamp(at))/3600)
     kind = 'published' if w['published'] else 'estimated'
     text = (f"**Cheap charging window in {wait:.1f} h**\n{label(w)} · {kind} "
             f"€{w['p10']:.3f}–€{w['p90']:.3f}/kWh all-in. Below historical {percentile:g}th percentile. "
             'Good time to charge if needed.')
-    enqueue(f'cheap:{at.astimezone(TZ).date()}', text,
-            datetime.fromtimestamp(w['start']+900, TZ), at)
+    enqueue(key, text, expires, at)
 
 
 def format_weekly(rows, at):
-    """Build the same weekly update for Discord delivery or a local preview."""
+    """Build a full-text weekly update for a reply or local preview."""
     day = at.astimezone(TZ).date()
     with db() as c:
         quality = forecast_quality(c, days=56, at=at, complete_estimates_only=True)
@@ -206,7 +236,7 @@ def format_weekly(rows, at):
             date = local(r['ts']).date()
             counts[date] = counts.get(date, 0) + 1
         feedback = None
-        if feedback_enabled():
+        if notification_channel() == 'discord' and feedback_enabled():
             feedback = c.execute('''SELECT COALESCE(SUM(feedback.thumbs_up), 0),
                                            COALESCE(SUM(feedback.thumbs_down), 0)
                                     FROM feedback JOIN outbox ON outbox.key=feedback.notification_key
@@ -268,12 +298,24 @@ def format_weekly(rows, at):
 
 
 def weekly(rows, at=None):
+    channel = notification_channel()
+    if channel == 'off':
+        return
     at = at or now()
     year, week, _ = at.astimezone(TZ).date().isocalendar()
     key = f'weekly:{year}-{week}'
+    table = 'whatsapp_outbox' if channel == 'whatsapp' else 'outbox'
     with db() as c:
         # The Sunday scheduler can run again before midnight, even if delivery
         # is pending. Skip the history scan once this week's message is queued.
-        if c.execute('SELECT 1 FROM outbox WHERE key=?', (key,)).fetchone():
+        if c.execute(f'SELECT 1 FROM {table} WHERE key=?', (key,)).fetchone():
             return
+        if channel == 'whatsapp':
+            quality = forecast_quality(c, days=56, at=at, complete_estimates_only=True)
+    if channel == 'whatsapp':
+        from wa_templates import weekly_variables
+        from whatsapp_service import queue
+
+        queue(key, at, at+timedelta(hours=12), template='weekly', variables=weekly_variables(rows, at, quality))
+        return
     enqueue(key, format_weekly(rows, at), at+timedelta(hours=12), at)

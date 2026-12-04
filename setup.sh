@@ -28,6 +28,7 @@ sudo chown root:electricity-forecast "$TARGET/.env"
 sudo chmod 640 "$TARGET/.env"
 sudo chown -R electricity-forecast:electricity-forecast "$TARGET/data" "$TARGET/logs"
 sudo install -m 644 "$TARGET/electricity-forecast.service" /etc/systemd/system/electricity-forecast.service
+sudo install -m 644 "$TARGET/electricity-whatsapp.service" /etc/systemd/system/electricity-whatsapp.service
 sudo systemctl daemon-reload
-echo 'Installed. Add your webhook: sudo nano /opt/electricity-forecast/.env'
+echo 'Installed. Set up your notification channel in /opt/electricity-forecast/.env.'
 echo 'Then test and start using the commands in README.md.'

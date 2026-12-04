@@ -1,16 +1,16 @@
 # Electricity forecasts + Polestar charging advisor
 
-A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, learns from new data and sends Discord messages. No dashboard, browser, Zonneplan account, OTP or Zonneplan app API is used.
+A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, learns from new data and sends WhatsApp messages. Text `charge` for a current battery reading and plan or `forecast` for the seven-day outlook. The app uses the public Zonneplan price feed without a Zonneplan login.
 
 ## What you get
 
 - Daily at **15:30 Europe/Amsterdam**: tomorrow's best configurable charging window, most expensive hour, yesterday's model error, and optional car charging recommendations.
 - At most one cheap-window alert per local day: a window starting within two hours and wholly inside the next 24 hours, whose average upper estimate is below the cheapest 15% of the previous 30 complete days. Alerts start only after that history exists.
 - Sunday at **18:00**: all seven days of the outlook, including each day's average and cheapest charging window. It also shows how far-ahead estimates performed once enough days can be scored.
-- After three consecutive days of failed price or weather fetches: a Discord alert. If Discord/internet is also down, delivery retries when connectivity returns, until the message expires. No app can deliver through a total network outage.
+- After three consecutive days of failed price or weather fetches: a WhatsApp alert. Pending messages retry until they expire.
 - SQLite history, forecast snapshots, daily MAE/interval coverage and model comparison logs. Published price rows are explicitly distinguished from model estimates.
 
-All ordinary days have 96 quarter-hour intervals. Amsterdam spring/autumn clock changes have **92/100** intervals. Storage uses UTC timestamps; schedules, days, lags and messages use Europe/Amsterdam. Discord window labels include UTC offsets to distinguish repeated hours.
+All ordinary days have 96 quarter-hour intervals. Amsterdam spring/autumn clock changes have **92/100** intervals. Storage uses UTC timestamps. Schedules, days, lags and messages use Europe/Amsterdam. Window labels include timezone abbreviations when the clock changes or a local hour repeats.
 
 ## Raspberry Pi installation
 
@@ -23,9 +23,15 @@ bash setup.sh
 sudo nano /opt/electricity-forecast/.env
 ```
 
-The installer creates a dedicated unprivileged user, copies the app to `/opt/electricity-forecast`, installs dependencies into a virtual environment and installs the service. It preserves existing data and secrets. It does **not** start the service before you enter your webhook.
+The installer creates a dedicated unprivileged user, copies the app to `/opt/electricity-forecast`, installs dependencies into a virtual environment and installs both services. It preserves existing data and secrets.
 
-## Create your Discord webhook
+## Set up WhatsApp
+
+Register your sender, create the approved templates, and configure the Pi by following [the WhatsApp setup guide](WHATSAPP.md). Text `start` once to enable scheduled updates. Send `charge` or `forecast` whenever you want an update. Set `NOTIFICATION_CHANNEL=off` while completing setup if you want to collect prices with messaging paused.
+
+## Optional legacy Discord webhook
+
+Set `NOTIFICATION_CHANNEL=discord` to use the previous webhook instead of WhatsApp.
 
 1. In your Discord server, open the destination text channel's settings.
 2. Select **Integrations → Webhooks → New Webhook**, choose the channel and copy its webhook URL. You need permission to manage webhooks.
@@ -41,7 +47,7 @@ sudo systemctl enable --now electricity-forecast.service
 sudo systemctl status electricity-forecast.service
 ```
 
-The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. Missed past prices cannot be recovered from this today/tomorrow-only API. The seven-day forecast is generated daily, beginning tomorrow in Amsterdam time. Discord's daily message focuses on tomorrow, and the Sunday message shows the full outlook.
+The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. Missed past prices cannot be recovered from this today/tomorrow-only API. The seven-day forecast is generated daily, beginning tomorrow in Amsterdam time. The daily message focuses on tomorrow, and the Sunday message shows the full outlook.
 
 Preview the weekly message on the Pi at any time:
 
@@ -94,13 +100,13 @@ Configured defaults:
 
 Confirm `COMMUTE_ONE_WAY_KM`, battery capacity and departure time in `.env`. The route is stored as descriptive context; v1 does not perform road routing, live traffic or destination weather requests. Almere temperature/wind forecasts represent the commute approximately. Cold/heat/wind multipliers plus a 10% margin increase estimated driving consumption; these are configurable engineering heuristics, not measured Polestar physics.
 
-Set the battery percentage when you get home (replace 42 with the actual dashboard value):
+When a Polestar reading is old, text `charge 42` in WhatsApp, replacing 42 with the dashboard value. For a terminal-only fallback:
 
 ```bash
 sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/main.py --soc 42 --car-plan
 ```
 
-This sends refreshed advice to Discord immediately. A webhook only sends messages; it cannot receive battery readings or commands. Manual readings expire after 12 hours by default. When missing or stale, the app continues price messages but refuses to invent a battery level or precise charge target. **Manual mode needs updates; unattended live SoC requires the optional connection below.**
+Manual readings expire after 12 hours by default. For automatic readings, connect to the Polestar Data Portal below. A stale report includes the last known battery percentage and its measurement time when requested in WhatsApp.
 
 The seven-day optimizer buys energy in the least costly available quarter-hours, respects the charger rate, losses, reserve, battery cap and weekday absence, and deducts outbound/return trip energy. It can buy extra tonight when later days are likely expensive, or recommend waiting when sufficient energy is already available. Future uncertainty is penalized using `p50 + 0.25 × (p90 − p10)`. Published quarters have zero forecast spread. Recommendations list estimated grid kWh, cost and target battery level; a partial quarter may require stopping early. This is advice only: v1 does **not** start/stop the charger or car.
 
@@ -182,7 +188,7 @@ The winner is refit on all eligible history. A trained model uses three `HistGra
 
 ### Check the accuracy of the charging forecast
 
-The daily Discord accuracy figure is for the **blind next-day model**. Sunday's Discord message includes a separate section for days **2–7 ahead**. Each lead starts showing its most recent 56 days of average absolute price error and p10–p90 coverage when at least **14 complete estimated delivery days** have been scored. Published quotes and incomplete delivery days are excluded. The blind next-day figure remains separate. For a more detailed report including the last-week benchmark, run this read-only command on the Pi:
+The daily accuracy figure is for the **blind next-day model**. Sunday's message includes a separate section for days **2–7 ahead**. Each lead starts showing its most recent 56 days of average absolute price error and p10–p90 coverage when at least **14 complete estimated delivery days** have been scored. Published quotes and incomplete delivery days are excluded. The blind next-day figure remains separate in the detailed `forecast` reply. For a report including the last-week benchmark, run this read-only command on the Pi:
 
 ```bash
 sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
@@ -191,7 +197,9 @@ sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
 
 The report groups saved estimates by lead day, excludes published prices and scores only complete delivery days in the past. It uses the last available issue on each Amsterdam date. The last-week benchmark repeats the same quarter from the previous week, if it had already been collected. The paired columns compare both models on exactly the same quarters. Compare the number of quarters, MAE, how often the published price landed inside the band, and how wide the band was. About 80% of prices should fall within well-calibrated p10–p90 bands. With few days of data, these figures can change substantially from one day to the next.
 
-### Give feedback in Discord
+### Give feedback
+
+Send `helpful` or `not helpful` on WhatsApp to rate the most recent daily or weekly update. The rating is stored separately from the price data, and the model continues to train on published Zonneplan prices.
 
 Add a 👍 or 👎 reaction to a new daily or weekly message to rate how useful the advice was. The Pi checks total reaction counts on its own recent messages every two hours through the same webhook. Everyone who can react in that channel contributes to the total. The app stores the totals locally and can show recent votes in the weekly message. Forecast training still learns from published Zonneplan prices, so a vote about whether advice fit your schedule cannot alter the price labels. To turn collection off, set `DISCORD_FEEDBACK=0` in `.env` and restart the service.
 
@@ -201,7 +209,9 @@ Add a 👍 or 👎 reaction to a new daily or weekly message to rate how useful 
 - `train.py` / `model.py`: chronological model selection, shared features, recursive forecasts.
 - `predict.py`: seven-day estimates plus `data/forecast.json` for offline inspection.
 - `score.py`: complete-day MAE and interval coverage.
-- `notify.py`: daily/cheap/weekly messages and persistent Discord outbox.
+- `notify.py`: daily/cheap/weekly formatting and routing to the selected channel.
+- `whatsapp_service.py` / `whatsapp.py`: WhatsApp polling, the message queue and delivery.
+- `wa_templates.py` / `wa_commands.py`: scheduled templates and on-demand battery and forecast replies.
 - `car.py`: manual/optional HA SoC, commute energy and charge optimizer.
 - `main.py`: scheduler, failure tracking, process lock and command-line actions.
 - `common.py`: configuration, SQLite schema, timezone and rotating logs.

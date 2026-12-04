@@ -49,10 +49,10 @@ def quarters(day):
     return list(range(start, end, 900))
 
 
-def setup_logging():
+def setup_logging(filename='app.log'):
     LOGS.mkdir(parents=True, exist_ok=True)
     handlers = [logging.StreamHandler(), RotatingFileHandler(
-        LOGS / 'app.log', maxBytes=2_000_000, backupCount=3, encoding='utf-8')]
+        LOGS / filename, maxBytes=2_000_000, backupCount=3, encoding='utf-8')]
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format='%(asctime)s %(levelname)s %(name)s: %(message)s', force=True)
 
@@ -106,6 +106,10 @@ def init_db():
         CREATE TABLE IF NOT EXISTS feedback(
           notification_key TEXT PRIMARY KEY, message_id TEXT NOT NULL, expires INTEGER NOT NULL,
           checked INTEGER, thumbs_up INTEGER NOT NULL DEFAULT 0, thumbs_down INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS whatsapp_outbox(
+          key TEXT PRIMARY KEY, template TEXT, variables TEXT, body TEXT,
+          created INTEGER NOT NULL, expires INTEGER NOT NULL, retry_at INTEGER NOT NULL,
+          sent INTEGER, provider_sid TEXT, failed INTEGER, rating INTEGER);
         ''')
 
 
@@ -125,3 +129,10 @@ def charge_quarters():
     if not value.is_integer() or not 1 <= value <= 96:
         raise ValueError('CHARGE_HOURS must be 0.25 to 24, in steps of 0.25')
     return int(value)
+
+
+def notification_channel():
+    value = os.getenv('NOTIFICATION_CHANNEL', 'discord').strip().lower()
+    if value not in {'whatsapp', 'discord', 'off'}:
+        raise ValueError('NOTIFICATION_CHANNEL must be whatsapp, discord, or off')
+    return value
