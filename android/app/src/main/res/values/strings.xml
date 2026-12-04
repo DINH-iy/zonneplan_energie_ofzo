@@ -10,4 +10,20 @@
     <string name="plan_heading">Charging plan</string>
     <string name="forecast_heading">Seven-day forecast</string>
     <string name="channel_name">Electricity forecasts and alerts</string>
+    <string name="prices">Prices</string>
+    <string name="trends">Trends</string>
+    <string name="price_units">Zonneplan all-in · €/kWh · Amsterdam time</string>
+    <string name="lowest">Low</string>
+    <string name="average">Average</string>
+    <string name="highest">High</string>
+    <string name="show_forecast_details">Show forecast details</string>
+    <string name="hide_forecast_details">Hide forecast details</string>
+    <string name="today">Today</string>
+    <string name="tomorrow">Tomorrow</string>
+    <string name="next_seven_days">Next 7 days</string>
+    <string name="seven_days">7 days</string>
+    <string name="thirty_days">30 days</string>
+    <string name="ninety_days">90 days</string>
+    <string name="chart_published">Published prices</string>
+    <string name="chart_estimated">Estimated prices</string>
 </resources>

@@ -3,8 +3,10 @@ package nl.electricityforecast.phone;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -13,6 +15,7 @@ import org.json.JSONObject;
 
 final class PhoneApi {
     private static final int MAX_RESPONSE = 65536;
+    private static final int MAX_PRICE_RESPONSE = 256 * 1024;
     private final ConnectionSettings settings;
 
     PhoneApi(ConnectionSettings settings) {
@@ -31,11 +34,28 @@ final class PhoneApi {
         }
     }
 
+    JSONObject prices(LocalDate start, int days, Cancellation cancellation)
+            throws IOException, JSONException {
+        return request("GET", "/v1/prices?date=" + start + "&days=" + days, null, 15000,
+                MAX_PRICE_RESPONSE, cancellation);
+    }
+
+    JSONObject history(int days, Cancellation cancellation) throws IOException, JSONException {
+        return request("GET", "/v1/history?days=" + days, null, 15000,
+                MAX_RESPONSE, cancellation);
+    }
+
     private JSONObject request(String method, String path, byte[] body, int readTimeout)
             throws IOException, JSONException {
+        return request(method, path, body, readTimeout, MAX_RESPONSE, null);
+    }
+
+    private JSONObject request(String method, String path, byte[] body, int readTimeout,
+                               int maxResponse, Cancellation cancellation) throws IOException, JSONException {
         HttpsURLConnection connection = (HttpsURLConnection) settings.origin.resolve(path)
                 .toURL().openConnection();
         try {
+            if (cancellation != null) cancellation.attach(connection);
             // A configured Access login page may redirect. Credentials only go to the entered host.
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(8000);
@@ -63,13 +83,37 @@ final class PhoneApi {
                 byte[] buffer = new byte[4096];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > MAX_RESPONSE) throw new IOException("Response too large");
+                    if (output.size() + count > maxResponse) throw new IOException("Response too large");
                     output.write(buffer, 0, count);
                 }
                 return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
             }
         } finally {
             connection.disconnect();
+            if (cancellation != null) cancellation.detach(connection);
+        }
+    }
+
+    static final class Cancellation {
+        private HttpsURLConnection active;
+        private boolean cancelled;
+
+        synchronized void attach(HttpsURLConnection connection) throws InterruptedIOException {
+            if (cancelled) throw new InterruptedIOException("Request cancelled");
+            active = connection;
+        }
+
+        synchronized void detach(HttpsURLConnection connection) {
+            if (active == connection) active = null;
+        }
+
+        void cancel() {
+            HttpsURLConnection connection;
+            synchronized (this) {
+                cancelled = true;
+                connection = active;
+            }
+            if (connection != null) connection.disconnect();
         }
     }
 

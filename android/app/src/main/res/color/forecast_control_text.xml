@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="#778B95" />
+    <item android:state_selected="true" android:color="@color/forecast_teal" />
+    <item android:color="@color/forecast_text" />
+</selector>

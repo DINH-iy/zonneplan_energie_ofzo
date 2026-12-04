@@ -1,6 +1,6 @@
 # Android charging advisor
 
-The Android app shows the last Polestar battery reading and when the car reported it, the recommended charging window and target, and seven days of all-in Zonneplan prices. The home-screen widget shows the battery and charging recommendation with a **Refresh** button. Remote refresh reads the car through the Polestar connection already configured on the Pi. If the car last reported an old reading, the app shows that reading's age and the planner withholds its battery-based target when the reading expires.
+The Android app shows the last Polestar battery reading and when the car reported it, the recommended charging window and target, and seven days of all-in Zonneplan prices. Tap the price chart to inspect individual quarter-hours. **Trends** shows recorded daily prices and available forecast errors across 7, 30 or 90 days. The home-screen widget shows the battery and charging recommendation with a **Refresh** button. Remote refresh reads the car through the Polestar connection already configured on the Pi. If the car last reported an old reading, the app shows that reading's age and the planner withholds its battery-based target when the reading expires.
 
 The Pi sends push notifications for the 15:30 Amsterdam daily update, the Sunday 18:00 outlook, qualifying cheap windows and repeated fetch failures. [Firebase Cloud Messaging](https://firebase.google.com/products/cloud-messaging/) has no per-message fees. The phone needs an internet connection and Google Play services for push delivery. A user can verify the seven-day outlook and widget without Firebase once the HTTPS connection is configured.
 
@@ -33,15 +33,15 @@ The phone sends the Cloudflare credentials and the Pi's app-specific key over HT
 
 ## 3. Build, install, and pair the Android app
 
-For push alerts, create a Firebase project on the free Spark plan. [Register the Android app](https://firebase.google.com/docs/android/setup) with package name `nl.electricityforecast.phone`. Download the generated `google-services.json` into `android/app/` before building. You can build and use the widget before setting up notifications.
+Install the project's APK on your phone. To build an APK from source, open the `android/` directory in Android Studio, install Android SDK 36 if prompted, and use JDK 17 or newer. From that directory, run `gradlew.bat assembleDebug` on Windows or `./gradlew assembleDebug` on Linux. The resulting APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
-Open the `android/` directory in Android Studio, install Android SDK 36 if prompted, use JDK 17 or newer, and run the `app` configuration on your phone. You can also build from the `android/` directory with `gradlew.bat assembleDebug` on Windows or `./gradlew assembleDebug` on Linux. The resulting APK is `app/build/outputs/apk/debug/app-debug.apk`.
-
-In the app's settings, enter the HTTPS address of the Cloudflare hostname, the value of `PHONE_API_TOKEN` and the two Cloudflare service token values. Save and tap **Refresh** once, then test on mobile data. To place the widget, long-press a blank part of your Android home screen, choose **Widgets**, and select **Electricity Forecast**. If the app shows **Enable notifications**, tap it and allow alerts.
+In the app's settings, enter the HTTPS address of the Cloudflare hostname, the value of `PHONE_API_TOKEN` and the two Cloudflare service token values. Save and tap **Refresh** once, then test on mobile data. To place the widget, long-press a blank part of your Android home screen, choose **Widgets**, and select **Electricity Forecast**.
 
 ## 4. Turn on push notifications
 
-Use a Firebase service account with permission to send FCM messages for the project. See the [FCM HTTP v1 setup](https://firebase.google.com/docs/cloud-messaging/send/v1-api). Copy its private key file to the Pi through a private transfer. Move it into a directory readable by the service account and remove any staging copy after installation.
+1. In the [Firebase Console](https://console.firebase.google.com/), create a project on the free Spark plan. Register the Android package `nl.electricityforecast.phone` and download `google-services.json`. Copy it to your phone's Downloads folder. [Android registration](https://firebase.google.com/docs/android/setup)
+2. In **Electricity Forecast**, tap **Set up notifications** and choose `google-services.json`. Tap **Enable notifications** if shown. The app can register when its Pi connection is saved and working.
+3. In the same Firebase project, go to **Project settings → Service accounts → Generate new private key**. This is the separate server credential. Copy it to the Pi through a private transfer and use the commands below to install it. Remove any staging copy after installation. [FCM HTTP v1 setup](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
 
 ```bash
 sudo install -d -o root -g electricity-forecast -m 750 /opt/electricity-forecast/secrets

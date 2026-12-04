@@ -48,7 +48,7 @@ public final class ChargeWidget extends AppWidgetProvider {
             else if (snapshot != null && snapshot.plan != null) window = snapshot.plan;
         }
         views.setTextViewText(R.id.widget_window, window);
-        views.setTextViewText(R.id.widget_status, message.isEmpty() ? "Charge window" : message);
+        views.setTextViewText(R.id.widget_status, message.isEmpty() ? "Next charge" : message);
         PendingIntent open = PendingIntent.getActivity(context, 0,
                 new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent refresh = PendingIntent.getBroadcast(context, 1,

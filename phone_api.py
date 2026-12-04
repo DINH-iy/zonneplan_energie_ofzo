@@ -10,10 +10,12 @@ import re
 import socket
 import threading
 import time
-from datetime import datetime, timedelta
+from collections import defaultdict
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl
 
-from common import UTC, get_state, init_db, now, set_state, stamp
+from common import TZ, UTC, charge_quarters, db, get_state, init_db, local, midnight, now, quarters, set_state, stamp
 from car import number, plan as calculate_plan, vehicle
 from notify import advice_rows, format_weekly, label
 from predict import latest
@@ -22,6 +24,8 @@ DEFAULT_PORT = 8788
 REFRESH_SECONDS = 60
 FORECAST_MAX_AGE = timedelta(hours=36)
 BODY_LIMIT = 4096
+ONE_DAY = timedelta(days=1)
+PRICE_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 DEVICE_TOKEN_KEY = 'phone_device_token'
 API_TOKEN = re.compile(r'[A-Za-z0-9_-]{43,128}')
 DEVICE_TOKEN = re.compile(r'[!-~]{16,3072}')
@@ -102,6 +106,79 @@ def charging_forecast(rows, at, reading, forecast_expires):
     expires = min(first['end'], reading['expires'], stamp(forecast_expires))
     return {'window': label(first), 'target_soc': round(first['target_soc'], 1),
             'summary': '\n'.join(lines), 'valid_until': iso_utc(datetime.fromtimestamp(expires, UTC))}
+
+
+def price_series(start, days, at):
+    today = at.astimezone(TZ).date()
+    end = start + timedelta(days=days)
+    lower, upper = stamp(midnight(start)), stamp(midnight(end))
+    rows = {}
+    with db() as c:
+        for ts, price in c.execute('SELECT ts,price FROM prices WHERE ts>=? AND ts<?', (lower, upper)):
+            rows[ts] = dict(ts=ts, p10=price, p50=price, p90=price, source='published')
+        if end > today:
+            earliest = max(lower, stamp(midnight(today)))
+            fresh = stamp(at - FORECAST_MAX_AGE)
+            # Use recent estimates for gaps in today's or future prices. Published Zonneplan quotes take precedence.
+            estimates = c.execute('''SELECT ts,p10,p50,p90 FROM forecasts
+                                     WHERE ts>=? AND ts<? AND issued>? AND issued<=? AND source='estimate'
+                                     ORDER BY ts, issued DESC''', (earliest, upper, fresh, stamp(at)))
+            for ts, p10, p50, p90 in estimates:
+                if ts not in rows and all(math.isfinite(value) for value in (p10, p50, p90)):
+                    rows[ts] = dict(ts=ts, p10=p10, p50=p50, p90=p90, source='estimated')
+    return {'date': start.isoformat(), 'charge_quarters': charge_quarters(),
+            'quarters': [rows[ts] for ts in sorted(rows)]}
+
+
+def price_history(days, at):
+    today = at.astimezone(TZ).date()
+    begin = today - timedelta(days=days)
+    observed, mae = defaultdict(list), {}
+    expected = {begin + timedelta(days=offset): len(quarters(begin + timedelta(days=offset)))
+                for offset in range(days)}
+    with db() as c:
+        for ts, price in c.execute('SELECT ts,price FROM prices WHERE ts>=? AND ts<?',
+                                   (stamp(midnight(begin)), stamp(midnight(today)))):
+            observed[local(ts).date()].append(price)
+        scores = c.execute('''SELECT day,issued,mae,samples FROM scores WHERE day>=? AND day<?
+                              ORDER BY day, issued DESC''', (begin.isoformat(), today.isoformat()))
+        for score_day, issued, error, samples in scores:
+            day = date.fromisoformat(score_day)
+            # Scores are produced by the blind previous-day forecast. Skip incomplete or unrelated runs.
+            if (day not in mae and local(issued).date() == day - ONE_DAY
+                    and samples == expected[day] == len(observed[day])):
+                mae[day] = error
+    result = []
+    for day, count in expected.items():
+        values = observed[day]
+        result.append(dict(date=day.isoformat(), mean=sum(values) / len(values) if values else None,
+                           min=min(values, default=None), max=max(values, default=None),
+                           observed=len(values), expected=count, mae=mae.get(day)))
+    return {'days': result}
+
+
+def price_data(path, query, at):
+    fields = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+    parameters = dict(fields)
+    if len(fields) != len(parameters):
+        raise ValueError('Query fields must appear once.')
+    if path == '/v1/history':
+        days = parameters.get('days', '30')
+        if parameters.keys() - {'days'} or days not in {'7', '30', '90'}:
+            raise ValueError('History days must be 7, 30 or 90.')
+        return price_history(int(days), at)
+
+    today = at.astimezone(TZ).date()
+    start = parameters.get('date', today.isoformat())
+    days = parameters.get('days', '1')
+    if parameters.keys() - {'date', 'days'} or days not in {'1', '7'} or not PRICE_DATE.fullmatch(start):
+        raise ValueError('Use a date in YYYY-MM-DD format and request 1 or 7 days.')
+    start = date.fromisoformat(start)
+    days = int(days)
+    offset = (start - today).days
+    if offset < -90 or offset + days - 1 > 7:
+        raise ValueError('Prices are available from 90 days ago through 7 days ahead.')
+    return price_series(start, days, at)
 
 
 class PhoneStatus:
@@ -226,6 +303,15 @@ class PhoneHandler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.status.snapshot())
             if method == 'POST' and self.path == '/v1/refresh' and length == 0:
                 return self._json(200, self.server.status.refresh())
+            path, _, query = self.path.partition('?')
+            if path in {'/v1/prices', '/v1/history'}:
+                if method != 'GET' or length:
+                    return self._json(400, {'error': 'This endpoint only accepts GET without a request body.'})
+                try:
+                    response = price_data(path, query, now())
+                except ValueError:
+                    return self._json(400, {'error': 'Invalid price date or history period.'})
+                return self._json(200, response)
             if self.path == '/v1/device' and method == 'PUT':
                 if self.headers.get_content_type() != 'application/json':
                     return self._json(415, {'error': 'Use application/json.'})

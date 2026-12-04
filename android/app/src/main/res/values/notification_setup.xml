@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setup_notifications">Set up notifications</string>
+    <string name="setting_up_push">Connecting notifications…</string>
+    <string name="firebase_client_saved">Firebase settings saved. Tap Enable notifications if shown.</string>
+    <string name="firebase_client_invalid">Choose the google-services.json file for this Android app from Firebase.</string>
+</resources>

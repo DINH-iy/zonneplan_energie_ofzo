@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="forecast_background">#0B1720</color>
+    <color name="forecast_surface">#112530</color>
+    <color name="forecast_stroke">#2A4450</color>
+    <color name="forecast_text">#ECF6F7</color>
+    <color name="forecast_muted">#A9C0C9</color>
+    <color name="forecast_teal">#57E5CF</color>
+    <color name="forecast_amber">#F6C572</color>
+</resources>

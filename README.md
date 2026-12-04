@@ -1,6 +1,6 @@
 # Electricity forecasts + Polestar charging advisor
 
-A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, and learns from new data. The optional Android app shows your Polestar battery, charging plan and seven-day outlook. The app uses the public Zonneplan price feed without a Zonneplan login.
+A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, and learns from new data. The optional Android app shows your Polestar battery, charging plan, an interactive quarter-hour price chart and historical trends. The app uses the public Zonneplan price feed without a Zonneplan login.
 
 ## What you get
 
