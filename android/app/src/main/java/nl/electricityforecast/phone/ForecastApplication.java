@@ -17,8 +17,12 @@ public final class ForecastApplication extends Application {
         try {
             if (!saved.isEmpty()) initialize(FirebaseConfig.restore(new JSONObject(saved)));
             else if (!getString(R.string.firebase_app_id).isEmpty()) {
-                initialize(new FirebaseConfig(getString(R.string.firebase_app_id), getString(R.string.firebase_api_key),
-                        getString(R.string.firebase_project_id), getString(R.string.firebase_sender_id)));
+                FirebaseConfig config = new FirebaseConfig(getString(R.string.firebase_app_id),
+                        getString(R.string.firebase_api_key), getString(R.string.firebase_project_id),
+                        getString(R.string.firebase_sender_id));
+                initialize(config);
+                // Keep the pairing if a later signed update has no bundled Firebase configuration.
+                Store.preferences(this).edit().putString(FIREBASE_CLIENT, config.save().toString()).apply();
             }
         } catch (JSONException | IllegalArgumentException ignored) {
             // The import button remains available when the stored configuration cannot be used.

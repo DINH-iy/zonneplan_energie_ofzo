@@ -1,8 +1,6 @@
 package nl.electricityforecast.phone;
 
 import android.Manifest;
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -12,6 +10,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
@@ -19,6 +18,13 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+
+import com.google.android.material.appbar.MaterialToolbar;
+import com.google.android.material.button.MaterialButtonToggleGroup;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -35,7 +41,7 @@ import java.util.concurrent.Future;
 
 import org.json.JSONException;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends AppCompatActivity {
     private static final String ASKED_FOR_NOTIFICATIONS = "askedForNotifications";
     private static final int REQUEST_NOTIFICATIONS = 1;
     private static final long CHART_CACHE_MS = 60_000;
@@ -43,9 +49,12 @@ public final class MainActivity extends Activity {
     private static final int[] TREND_LABELS = {R.string.seven_days, R.string.thirty_days, R.string.ninety_days};
     private static final int[] TREND_DAYS = {7, 30, 90};
 
-    private Button refresh;
+    private MenuItem refresh;
     private Button enableNotifications;
     private PriceChartView chart;
+    private ForecastOverview outlook;
+    private MaterialButtonToggleGroup viewTabs;
+    private MaterialButtonToggleGroup periodTabs;
     private final Button[] periods = new Button[3];
     private final ExecutorService chartLoader = Executors.newSingleThreadExecutor();
     private final Map<Integer, CachedSeries> seriesCache = new HashMap<>();
@@ -55,7 +64,6 @@ public final class MainActivity extends Activity {
     private LocalDate cacheDate;
     private boolean started;
     private boolean trends;
-    private boolean forecastExpanded;
     private int pricePeriod;
     private int trendPeriod = 1;
     private int chartGeneration;
@@ -68,7 +76,6 @@ public final class MainActivity extends Activity {
             trends = state.getBoolean("trends");
             pricePeriod = state.getInt("pricePeriod");
             trendPeriod = state.getInt("trendPeriod", 1);
-            forecastExpanded = state.getBoolean("forecastExpanded");
         }
         setContentView(R.layout.activity_main);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -78,16 +85,28 @@ public final class MainActivity extends Activity {
                 return insets;
             });
         }
-        refresh = findViewById(R.id.refresh);
-        refresh.setOnClickListener(view -> {
-            SyncJob.request(this, SyncJob.REFRESH);
-            seriesCache.clear();
-            loadChart(true);
+        MaterialToolbar toolbar = findViewById(R.id.toolbar);
+        toolbar.inflateMenu(R.menu.phone_actions);
+        refresh = toolbar.getMenu().findItem(R.id.action_refresh);
+        toolbar.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == R.id.action_settings) {
+                showSettings();
+                return true;
+            }
+            if (item.getItemId() == R.id.action_refresh) {
+                SyncJob.request(this, SyncJob.REFRESH);
+                seriesCache.clear();
+                loadChart(true);
+                return true;
+            }
+            return false;
         });
-        findViewById(R.id.settings).setOnClickListener(view -> showSettings());
         enableNotifications = findViewById(R.id.enable_notifications);
         enableNotifications.setOnClickListener(view -> enableNotifications());
         chart = findViewById(R.id.price_chart);
+        outlook = findViewById(R.id.weekly_outlook);
+        viewTabs = findViewById(R.id.view_tabs);
+        periodTabs = findViewById(R.id.period_tabs);
         chart.setOnSelectionChangedListener((sample, information) ->
                 optionalText(R.id.series_detail, sample == null ? "" : information));
         findViewById(R.id.tab_prices).setOnClickListener(view -> switchTab(false));
@@ -99,12 +118,7 @@ public final class MainActivity extends Activity {
             int choice = index;
             periods[index].setOnClickListener(view -> switchPeriod(choice));
         }
-        findViewById(R.id.forecast_toggle).setOnClickListener(view -> {
-            forecastExpanded = !forecastExpanded;
-            renderForecastVisibility();
-        });
         renderTabs();
-        renderForecastVisibility();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -112,7 +126,6 @@ public final class MainActivity extends Activity {
         state.putBoolean("trends", trends);
         state.putInt("pricePeriod", pricePeriod);
         state.putInt("trendPeriod", trendPeriod);
-        state.putBoolean("forecastExpanded", forecastExpanded);
     }
 
     @Override protected void onStart() {
@@ -157,20 +170,13 @@ public final class MainActivity extends Activity {
     }
 
     private void renderTabs() {
-        findViewById(R.id.tab_prices).setSelected(!trends);
-        findViewById(R.id.tab_trends).setSelected(trends);
+        viewTabs.check(trends ? R.id.tab_trends : R.id.tab_prices);
         int[] labels = trends ? TREND_LABELS : PRICE_LABELS;
         int selected = trends ? trendPeriod : pricePeriod;
         for (int index = 0; index < periods.length; index++) {
             periods[index].setText(labels[index]);
-            periods[index].setSelected(index == selected);
         }
-    }
-
-    private void renderForecastVisibility() {
-        findViewById(R.id.forecast_section).setVisibility(forecastExpanded ? View.VISIBLE : View.GONE);
-        ((Button) findViewById(R.id.forecast_toggle)).setText(forecastExpanded
-                ? R.string.hide_forecast_details : R.string.show_forecast_details);
+        periodTabs.check(periods[selected].getId());
     }
 
     private void loadChart(boolean refreshData) {
@@ -250,10 +256,11 @@ public final class MainActivity extends Activity {
         text(R.id.series_average, series == null ? "—" : series.average());
         text(R.id.series_maximum, series == null ? "—" : series.maximum());
         optionalText(R.id.series_note, series == null ? "" : series.note());
-        findViewById(R.id.legend_published).setVisibility(series != null && !trends && series.hasPublished
+        findViewById(R.id.chart_legend_published).setVisibility(series != null && !trends && series.hasPublished
                 ? View.VISIBLE : View.GONE);
-        findViewById(R.id.legend_estimated).setVisibility(series != null && !trends && series.hasEstimated
+        findViewById(R.id.chart_legend_estimated).setVisibility(series != null && !trends && series.hasEstimated
                 ? View.VISIBLE : View.GONE);
+        outlook.show(!trends && pricePeriod == 2 ? series : null);
         if (series == null) chart.setData(Collections.emptyList(), false, null, null);
         else chart.setData(series.samples, series.daily, series.windowStart(), series.windowEnd());
     }
@@ -280,30 +287,23 @@ public final class MainActivity extends Activity {
                 ? View.VISIBLE : View.GONE);
 
         String syncMessage = preferences.getString(Store.SYNC_MESSAGE, "");
-        if (settings == null) {
-            syncMessage = "Open Settings to connect to your Raspberry Pi.";
-        } else if (snapshot != null) {
-            String savedAt = "Last synced " + Snapshot.formatTime(snapshot.updatedAt);
-            syncMessage = syncMessage.isEmpty() ? savedAt : syncMessage + "\n" + savedAt;
-        } else if (syncMessage.isEmpty()) {
-            syncMessage = "Waiting for the first update from the Pi.";
-        }
-        text(R.id.sync_status, syncMessage);
+        if (settings == null) syncMessage = getString(R.string.connect_pi_short);
+        optionalText(R.id.sync_status, syncMessage);
         text(R.id.soc, snapshot == null || snapshot.soc == null ? "—" : snapshot.socText());
-        text(R.id.observed, snapshot == null ? "No battery reading yet."
-                : snapshot.observedText(now, true));
+        optionalText(R.id.observed, snapshot == null ? "" : snapshot.observedText(now, false));
         optionalText(R.id.battery_details, snapshot == null ? "" : snapshot.batteryDetail(now));
 
-        String plan = snapshot == null || snapshot.plan == null ? "No charging plan yet." : snapshot.plan;
-        if (snapshot != null && snapshot.recommendationExpired(now)) {
-            plan = "The previous recommendation has expired. Tap Refresh for a new plan.";
+        String window = snapshot == null ? "" : snapshot.chargeWindow(now);
+        optionalText(R.id.charge_window, snapshot == null ? "—" : window);
+        String plan = "";
+        if (snapshot != null) {
+            if (snapshot.recommendationExpired(now)) plan = getString(R.string.refresh_plan_short);
+            else if (snapshot.plan != null && window.isEmpty()) plan = snapshot.plan;
+            else if (snapshot.plan != null && snapshot.plan.contains("Charge ahead:")) {
+                plan = getString(R.string.charge_ahead_short);
+            }
         }
-        optionalText(R.id.charge_window, snapshot == null ? "" : snapshot.chargeWindow(now));
-        text(R.id.plan, plan.replace("**", ""));
-        optionalText(R.id.forecast_issued, snapshot == null || snapshot.forecastAt == null ? ""
-                : "Issued " + Snapshot.formatTime(snapshot.forecastAt));
-        text(R.id.forecast, snapshot == null || snapshot.forecast == null
-                ? "The forecast will appear after the Pi has saved a forecast." : snapshot.forecast.replace("**", ""));
+        optionalText(R.id.plan, plan);
         String pushState = settings == null || !pushConfigured ? ""
                 : preferences.getString(Store.PUSH_MESSAGE, "Connecting push notifications…");
         optionalText(R.id.push_status, pushState);
@@ -342,7 +342,7 @@ public final class MainActivity extends Activity {
         error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         form.addView(error);
 
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.settings).setView(scroll)
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this).setTitle(R.string.settings).setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null).setPositiveButton("Save", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {

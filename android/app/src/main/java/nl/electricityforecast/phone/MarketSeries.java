@@ -3,6 +3,7 @@ package nl.electricityforecast.phone;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,16 +23,18 @@ final class MarketSeries {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
             .withZone(AMSTERDAM);
+    private static final DateTimeFormatter TIME_WITH_ZONE = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH);
 
     final List<Sample> samples = new ArrayList<>();
+    final List<ForecastDay> forecastDays = new ArrayList<>();
     final String heading;
     final boolean daily;
     boolean hasPublished;
     boolean hasEstimated;
     private final Values values = new Values();
     private String note;
-    private Long windowStart;
-    private Long windowEnd;
+    private ChargeWindow window;
+    private int chargeQuarters;
 
     private MarketSeries(String heading, boolean daily) {
         this.heading = heading;
@@ -45,6 +48,7 @@ final class MarketSeries {
 
     static MarketSeries prices(JSONObject json, LocalDate start, int days) throws JSONException {
         MarketSeries result = new MarketSeries(heading(start, days), days > 1);
+        result.chargeQuarters = Math.max(0, json.optInt("charge_quarters", 0));
         Map<Long, Sample> quarters = new HashMap<>();
         JSONArray rows = json.getJSONArray("quarters");
         long from = start.atStartOfDay(AMSTERDAM).toEpochSecond();
@@ -64,6 +68,7 @@ final class MarketSeries {
             LocalDate date = start.plusDays(day);
             long dayStart = date.atStartOfDay(AMSTERDAM).toEpochSecond();
             long dayEnd = date.plusDays(1).atStartOfDay(AMSTERDAM).toEpochSecond();
+            List<Sample> dayQuarters = new ArrayList<>();
             Values prices = new Values();
             boolean published = true;
             for (long ts = dayStart; ts < dayEnd; ts += QUARTER_SECONDS) {
@@ -73,11 +78,11 @@ final class MarketSeries {
                     if (sample.published) publishedQuarters++;
                     else published = false;
                 }
-                if (!result.daily) {
-                    result.samples.add(sample == null ? missing(ts) : sample);
-                }
+                dayQuarters.add(sample == null ? missing(ts) : sample);
             }
+            ChargeWindow best = cheapestWindow(dayQuarters, result.chargeQuarters);
             if (result.daily) {
+                result.forecastDays.add(new ForecastDay(date, best));
                 // Show complete-day summaries only, while retaining available quarters in the count.
                 long ts = date.atStartOfDay(AMSTERDAM).toEpochSecond();
                 if (prices.count == (dayEnd - dayStart) / QUARTER_SECONDS) {
@@ -86,8 +91,10 @@ final class MarketSeries {
                 } else {
                     result.samples.add(missing(ts));
                 }
-            } else if (prices.count > 0) {
-                result.values.add(prices.mean(), prices.min, prices.max, prices.count);
+            } else {
+                result.samples.addAll(dayQuarters);
+                result.window = best;
+                if (prices.count > 0) result.values.add(prices.mean(), prices.min, prices.max, prices.count);
             }
         }
 
@@ -96,11 +103,13 @@ final class MarketSeries {
         result.hasPublished = publishedQuarters > 0;
         result.hasEstimated = available > publishedQuarters;
         if (available == 0) {
-            result.note = "No prices available for these dates yet.";
+            result.note = "No prices yet.";
         } else {
-            result.note = available + " of " + expected + " quarters";
-            if (result.daily) result.note += "\nChart shows averages and price ranges for full days.";
-            else result.findWindow(json.optInt("charge_quarters", 0));
+            result.note = available < expected ? available + "/" + expected + " quarters" : "";
+            if (!result.daily && result.window != null) {
+                String lowPriceWindow = result.window.timeLabel() + " · €" + amount(result.window.mean) + "/kWh";
+                result.note = result.note.isEmpty() ? lowPriceWindow : result.note + "\n" + lowPriceWindow;
+            }
         }
         return result;
     }
@@ -139,46 +148,60 @@ final class MarketSeries {
                 error += mae;
             }
         }
-        result.note = observedDays + " of " + days + " days with prices"
+        result.note = observedDays + "/" + days + " days"
                 + (fullDays == observedDays ? "" : " · " + fullDays + " complete")
-                + "\nNext-day forecast error: " + (scoredDays == 0 ? "waiting for scored days"
-                : "€" + amount(error / scoredDays) + "/kWh average over " + scoredDays
-                        + (scoredDays == 1 ? " day" : " days"));
+                + (scoredDays == 0 ? "" : "\nNext-day error · €" + amount(error / scoredDays) + "/kWh");
         return result;
     }
 
-    private void findWindow(int length) {
-        if (length <= 0 || length > samples.size()) return;
+    private static ChargeWindow cheapestWindow(List<Sample> quarters, int length) {
+        if (length <= 0 || length > quarters.size()) return null;
         double best = Double.POSITIVE_INFINITY;
         double total = 0;
         int available = 0;
-        for (int index = 0; index < samples.size(); index++) {
-            double price = samples.get(index).price;
+        int bestStart = -1;
+        for (int index = 0; index < quarters.size(); index++) {
+            double price = quarters.get(index).price;
             if (Double.isFinite(price)) {
                 total += price;
                 available++;
             }
             if (index >= length) {
-                double removed = samples.get(index - length).price;
+                double removed = quarters.get(index - length).price;
                 if (Double.isFinite(removed)) {
                     total -= removed;
                     available--;
                 }
             }
-            if (available == length && total < best) {
+            if (available == length && total < best - 1e-10) {
                 best = total;
-                windowStart = samples.get(index - length + 1).epochSeconds;
-                windowEnd = samples.get(index).epochSeconds + QUARTER_SECONDS;
+                bestStart = index - length + 1;
             }
         }
-        if (windowStart != null) {
-            Instant start = Instant.ofEpochSecond(windowStart);
-            Instant end = Instant.ofEpochSecond(windowEnd);
-            String endTime = end.atZone(AMSTERDAM).toLocalDate()
-                    .equals(start.atZone(AMSTERDAM).toLocalDate()) ? TIME.format(end) : "24:00";
-            note += "\nLowest-price window " + TIME.format(start) + "–" + endTime
-                    + " · €" + amount(best / length) + "/kWh";
+        if (bestStart < 0) return null;
+
+        boolean published = true;
+        boolean completeRange = true;
+        double low = 0;
+        double high = 0;
+        for (int index = bestStart; index < bestStart + length; index++) {
+            Sample sample = quarters.get(index);
+            if (sample.published) {
+                low += sample.price;
+                high += sample.price;
+            } else {
+                published = false;
+                if (sample.low == null || sample.high == null || sample.low > sample.high) {
+                    completeRange = false;
+                } else {
+                    low += sample.low;
+                    high += sample.high;
+                }
+            }
         }
+        long start = quarters.get(bestStart).epochSeconds;
+        return new ChargeWindow(start, start + length * QUARTER_SECONDS, best / length, published,
+                completeRange ? low / length : null, completeRange ? high / length : null);
     }
 
     private static Sample missing(long ts) {
@@ -198,8 +221,49 @@ final class MarketSeries {
     String average() { return values.count == 0 ? "—" : amount(values.mean()); }
     String maximum() { return values.count == 0 ? "—" : amount(values.max); }
     String note() { return note; }
-    Long windowStart() { return windowStart; }
-    Long windowEnd() { return windowEnd; }
+    Long windowStart() { return window == null ? null : window.start; }
+    Long windowEnd() { return window == null ? null : window.end; }
+    int chargeMinutes() { return chargeQuarters * 15; }
+
+    static final class ForecastDay {
+        final LocalDate date;
+        final ChargeWindow window;
+
+        ForecastDay(LocalDate date, ChargeWindow window) {
+            this.date = date;
+            this.window = window;
+        }
+    }
+
+    static final class ChargeWindow {
+        final long start;
+        final long end;
+        final double mean;
+        final boolean published;
+        final Double low;
+        final Double high;
+
+        ChargeWindow(long start, long end, double mean, boolean published, Double low, Double high) {
+            this.start = start;
+            this.end = end;
+            this.mean = mean;
+            this.published = published;
+            this.low = low;
+            this.high = high;
+        }
+
+        String timeLabel() {
+            ZonedDateTime from = Instant.ofEpochSecond(start).atZone(AMSTERDAM);
+            ZonedDateTime to = Instant.ofEpochSecond(end).atZone(AMSTERDAM);
+            if (!from.getOffset().equals(to.getOffset())
+                    || AMSTERDAM.getRules().getValidOffsets(from.toLocalDateTime()).size() > 1
+                    || AMSTERDAM.getRules().getValidOffsets(to.toLocalDateTime()).size() > 1) {
+                return TIME_WITH_ZONE.format(from) + "–" + TIME_WITH_ZONE.format(to);
+            }
+            String endTime = to.toLocalDate().equals(from.toLocalDate()) ? TIME.format(to) : "24:00";
+            return TIME.format(from) + "–" + endTime;
+        }
+    }
 
     private static final class Values {
         double min = Double.POSITIVE_INFINITY;

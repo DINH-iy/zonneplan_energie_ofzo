@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:importantForAccessibility="yes">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:minHeight="50dp" android:orientation="horizontal"
+        android:paddingTop="5dp" android:paddingBottom="5dp"
+        android:importantForAccessibility="noHideDescendants">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:layout_marginEnd="8dp" android:orientation="vertical">
+            <TextView android:id="@+id/forecast_window_date" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:fontFamily="sans-serif-medium"
+                android:textColor="@color/forecast_text" android:textSize="15sp" />
+            <TextView android:id="@+id/forecast_window_clock" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:visibility="gone"
+                android:textColor="@color/forecast_muted" android:textSize="13sp" />
+        </LinearLayout>
+        <ImageView android:id="@+id/forecast_window_source" android:layout_width="16dp"
+            android:layout_height="16dp" android:layout_marginEnd="5dp"
+            android:visibility="gone" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/forecast_window_price" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:fontFamily="sans-serif-medium"
+            android:gravity="end" android:textColor="@color/forecast_text" android:textSize="14sp" />
+    </LinearLayout>
+    <View android:layout_width="match_parent" android:layout_height="1dp"
+        android:importantForAccessibility="no" android:background="@color/forecast_stroke" />
+</LinearLayout>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView android:id="@+id/forecast_window_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:fontFamily="sans-serif-medium"
+        android:text="@string/forecast_window_heading" android:textColor="@color/forecast_text"
+        android:textSize="20sp" />
+    <TextView android:id="@+id/forecast_window_subtitle" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="3dp"
+        android:textColor="@color/forecast_muted" android:textSize="13sp" />
+    <LinearLayout android:id="@+id/forecast_window_rows" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="9dp"
+        android:orientation="vertical" />
+</merge>

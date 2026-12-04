@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+    <style name="AppTheme" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@color/forecast_background</item>
-        <item name="android:colorAccent">@color/forecast_teal</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">@color/forecast_background</item>
         <item name="android:navigationBarColor">@color/forecast_background</item>
-        <item name="android:colorBackground">@color/forecast_surface</item>
+        <item name="colorPrimary">@color/forecast_orange</item>
+        <item name="colorOnPrimary">@color/forecast_background</item>
+        <item name="colorSurface">@color/forecast_surface</item>
+        <item name="colorOnSurface">@color/forecast_text</item>
+        <item name="colorOnSurfaceVariant">@color/forecast_muted</item>
+        <item name="colorOutline">@color/forecast_stroke</item>
+        <item name="colorSecondaryContainer">@color/forecast_control_selected</item>
+        <item name="colorOnSecondaryContainer">@color/forecast_orange</item>
     </style>
     <style name="ForecastSection">
         <item name="android:orientation">vertical</item>
@@ -27,21 +33,18 @@
         <item name="android:textColor">@color/forecast_muted</item>
         <item name="android:textSize">13sp</item>
     </style>
-    <style name="ForecastAction" parent="android:style/Widget.Material.Button.Borderless">
-        <item name="android:background">@drawable/forecast_action</item>
-        <item name="android:textColor">@color/forecast_control_text</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+    <style name="ForecastAction" parent="Widget.Material3.Button.OutlinedButton">
         <item name="android:textAllCaps">false</item>
-        <item name="android:textSize">13sp</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:minHeight">48dp</item>
-        <item name="android:paddingStart">10dp</item>
-        <item name="android:paddingEnd">10dp</item>
-        <item name="android:paddingTop">6dp</item>
-        <item name="android:paddingBottom">6dp</item>
+        <item name="strokeColor">@color/forecast_stroke</item>
     </style>
-    <style name="ForecastTab" parent="ForecastAction">
-        <item name="android:textSize">16sp</item>
+    <style name="ForecastSegment" parent="ForecastAction">
+        <item name="android:textColor">@color/forecast_control_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="backgroundTint">@color/forecast_control_surface</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
     </style>
     <style name="ForecastMetricColumn">
         <item name="android:orientation">vertical</item>

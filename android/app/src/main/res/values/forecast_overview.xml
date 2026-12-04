@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="forecast_window_heading">Lowest-price windows</string>
+    <string name="forecast_window_subtitle">%1$s windows · All-in €/kWh</string>
+    <string name="forecast_window_units">All-in €/kWh</string>
+    <string name="forecast_window_hours">%1$d h</string>
+    <string name="forecast_window_minutes">%1$d min</string>
+    <string name="forecast_window_hours_minutes">%1$d h %2$d min</string>
+    <string name="forecast_window_price_range">%1$s–%2$s</string>
+    <string name="forecast_window_missing">—</string>
+    <string name="forecast_window_missing_description">%1$s. No complete price window available.</string>
+    <string name="forecast_window_published_description">%1$s, %2$s. Published average %3$s per kilowatt-hour.</string>
+    <string name="forecast_window_estimated_description">%1$s, %2$s. Estimated average %3$s per kilowatt-hour.</string>
+    <string name="forecast_window_range_description">%1$s, %2$s. Estimated range %3$s per kilowatt-hour, averaged across quarters.</string>
+</resources>

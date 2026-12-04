@@ -32,12 +32,12 @@ public final class PriceChartView extends View {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH);
     private static final DateTimeFormatter DETAIL_DAY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
     private static final DateTimeFormatter DETAIL_TIME = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH);
-    private static final int PUBLISHED = 0xff57e5cf;
-    private static final int ESTIMATED = 0xfff6c572;
-    private static final int TEXT = 0xffb0bfc9;
-    private static final int GRID = 0xff35454f;
-    private static final int BASELINE = 0xff80919b;
-    private static final int SELECTED = 0xffeef7fc;
+    private static final int PUBLISHED = 0xffff9254;
+    private static final int ESTIMATED = 0xffbcada2;
+    private static final int TEXT = 0xffc5b7ab;
+    private static final int GRID = 0xff39312d;
+    private static final int BASELINE = 0xff8c776a;
+    private static final int SELECTED = 0xfff7ede5;
     private static final String NO_DATA = "No prices for this period.";
 
     /** A quarter start, or any Amsterdam timestamp in the day represented by a daily mean. */
@@ -237,7 +237,7 @@ public final class PriceChartView extends View {
             float from = x(Math.max(axisStart, windowStart));
             float to = x(Math.min(axisEnd, windowEnd));
             if (from < to) {
-                paint.setColor(0x2857e5cf);
+                paint.setColor(0x28ff9254);
                 canvas.drawRect(from, plot.top, to, plot.bottom, paint);
             }
         }
@@ -272,7 +272,7 @@ public final class PriceChartView extends View {
 
     private void drawSelection(Canvas canvas, Sample sample) {
         float at = x(coordinate(sample));
-        line(canvas, at, plot.top, at, plot.bottom, 0x70eef7fc, dp(1));
+        line(canvas, at, plot.top, at, plot.bottom, 0x70f7ede5, dp(1));
         if (!Double.isFinite(sample.price)) return;
         if (showRange(sample)) {
             float from = y(sample.low);

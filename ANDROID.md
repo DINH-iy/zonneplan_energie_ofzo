@@ -1,6 +1,6 @@
 # Android charging advisor
 
-The Android app shows the last Polestar battery reading and when the car reported it, the recommended charging window and target, and seven days of all-in Zonneplan prices. Tap the price chart to inspect individual quarter-hours. **Trends** shows recorded daily prices and available forecast errors across 7, 30 or 90 days. The home-screen widget shows the battery and charging recommendation with a **Refresh** button. Remote refresh reads the car through the Polestar connection already configured on the Pi. If the car last reported an old reading, the app shows that reading's age and the planner withholds its battery-based target when the reading expires.
+The Android app shows the last Polestar battery reading, the recommended charging window and target, and all-in Zonneplan prices. Tap the price chart to inspect individual quarter-hours. Under **Prices → 7 days**, the app shows each day's lowest-price window and an estimated price range when published prices are unavailable. **Trends** shows recorded daily prices and available forecast errors across 7, 30 or 90 days. The home-screen widget shows the battery and charging recommendation with a **Refresh** button. Remote refresh reads the car through the Polestar connection already configured on the Pi. If the car last reported an old reading, the app shows that reading's age and the planner withholds its battery-based target when the reading expires.
 
 The Pi sends push notifications for the 15:30 Amsterdam daily update, the Sunday 18:00 outlook, qualifying cheap windows and repeated fetch failures. [Firebase Cloud Messaging](https://firebase.google.com/products/cloud-messaging/) has no per-message fees. The phone needs an internet connection and Google Play services for push delivery. A user can verify the seven-day outlook and widget without Firebase once the HTTPS connection is configured.
 
@@ -40,7 +40,7 @@ In the app's settings, enter the HTTPS address of the Cloudflare hostname, the v
 ## 4. Turn on push notifications
 
 1. In the [Firebase Console](https://console.firebase.google.com/), create a project on the free Spark plan. Register the Android package `nl.electricityforecast.phone` and download `google-services.json`. Copy it to your phone's Downloads folder. [Android registration](https://firebase.google.com/docs/android/setup)
-2. In **Electricity Forecast**, tap **Set up notifications** and choose `google-services.json`. Tap **Enable notifications** if shown. The app can register when its Pi connection is saved and working.
+2. In **Electricity Forecast**, tap **Set up notifications → Choose file** and open `google-services.json` from Downloads. You can also use **Paste JSON** with the text from that file. Tap **Enable notifications** if shown. The app can register when its Pi connection is saved and working.
 3. In the same Firebase project, go to **Project settings → Service accounts → Generate new private key**. This is the separate server credential. Copy it to the Pi through a private transfer and use the commands below to install it. Remove any staging copy after installation. [FCM HTTP v1 setup](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
 
 ```bash

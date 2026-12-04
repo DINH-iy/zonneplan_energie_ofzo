@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_charcoal">#141110</color>
+    <color name="widget_copper">#FF9254</color>
+    <color name="widget_text">#F7EDE5</color>
+    <color name="widget_secondary">#C5B7AB</color>
+    <color name="widget_outline">#453630</color>
+    <color name="widget_button_fill">#2B1D16</color>
+    <color name="widget_button_outline">#68402B</color>
+</resources>

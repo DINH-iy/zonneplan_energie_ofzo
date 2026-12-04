@@ -2,6 +2,15 @@
 <resources>
     <string name="setup_notifications">Set up notifications</string>
     <string name="setting_up_push">Connecting notifications…</string>
+    <string name="firebase_client_prompt">Use google-services.json from your Firebase Android app.</string>
+    <string name="firebase_choose_file">Choose file</string>
+    <string name="firebase_paste_json">Paste JSON</string>
+    <string name="firebase_paste_help">Copy the contents of google-services.json, then touch and hold the field to paste.</string>
+    <string name="firebase_json_field">JSON text</string>
+    <string name="firebase_import">Import</string>
     <string name="firebase_client_saved">Firebase settings saved. Tap Enable notifications if shown.</string>
-    <string name="firebase_client_invalid">Choose the google-services.json file for this Android app from Firebase.</string>
+    <string name="firebase_client_invalid">Use the complete google-services.json for this Android app.</string>
+    <string name="firebase_client_unreadable">Couldn’t open the file. Try Downloads or Paste JSON.</string>
+    <string name="firebase_client_too_large">The file exceeds 256 KB. Check that you copied google-services.json.</string>
+    <string name="firebase_picker_unavailable">No file picker opened. You can paste the JSON here.</string>
 </resources>
