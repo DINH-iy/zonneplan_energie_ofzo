@@ -1,0 +1,119 @@
+package nl.electricityforecast.phone;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.Locale;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+final class Snapshot {
+    private static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter
+            .ofPattern("EEE d MMM, HH:mm z", Locale.ENGLISH)
+            .withZone(ZoneId.of("Europe/Amsterdam"));
+
+    final JSONObject json;
+    final Instant updatedAt;
+    final Instant observedAt;
+    final Instant batteryExpiresAt;
+    final Instant forecastAt;
+    final Instant planExpiresAt;
+    final Double soc;
+    final String charging;
+    final double rangeKm;
+    final int minutesToFull;
+    final boolean stale;
+    final boolean refreshing;
+    final String window;
+    final Double targetSoc;
+    final String plan;
+    final String forecast;
+
+    Snapshot(JSONObject json) throws JSONException {
+        this.json = json;
+        JSONObject battery = json.getJSONObject("battery");
+        JSONObject planJson = json.getJSONObject("plan");
+        JSONObject forecastJson = json.getJSONObject("forecast");
+        updatedAt = instant(json, "updated_at");
+        if (updatedAt == null) throw new JSONException("Missing snapshot time");
+        observedAt = instant(battery, "observed_at");
+        batteryExpiresAt = instant(battery, "expires_at");
+        forecastAt = instant(forecastJson, "issued_at");
+        planExpiresAt = instant(planJson, "valid_until");
+        double value = battery.optDouble("soc", Double.NaN);
+        soc = Double.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+        charging = nullableText(battery, "charging");
+        rangeKm = battery.optDouble("range_km", Double.NaN);
+        minutesToFull = battery.optInt("minutes_to_full", -1);
+        stale = battery.optBoolean("stale", true);
+        refreshing = json.optBoolean("refreshing");
+        window = nullableText(planJson, "window");
+        double target = planJson.optDouble("target_soc", Double.NaN);
+        targetSoc = Double.isFinite(target) && target >= 0 && target <= 100 ? target : null;
+        plan = nullableText(planJson, "summary");
+        forecast = nullableText(forecastJson, "summary");
+    }
+
+    String socText() {
+        return soc == null ? "Battery level unavailable" : String.format(Locale.ENGLISH, "%.0f%%", soc);
+    }
+
+    String observedText(Instant now, boolean full) {
+        if (observedAt == null) return "Battery reading unavailable";
+        long minutes = Math.max(0, Duration.between(observedAt, now).toMinutes());
+        String age = minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago"
+                : minutes < 1440 ? minutes / 60 + " h ago" : minutes / 1440 + " d ago";
+        return (batteryIsStale(now) ? "Stale reading" : "Read") + " " + age
+                + (full ? " · " + formatTime(observedAt) : "");
+    }
+
+    boolean batteryIsStale(Instant now) {
+        return stale || (batteryExpiresAt != null && !now.isBefore(batteryExpiresAt));
+    }
+
+    boolean recommendationExpired(Instant now) {
+        return window != null && (batteryIsStale(now) || (planExpiresAt != null && !now.isBefore(planExpiresAt)));
+    }
+
+    String chargeWindow(Instant now) {
+        if (window == null || recommendationExpired(now)) return "";
+        return targetSoc == null ? window : window + String.format(Locale.ENGLISH, " · target %.0f%%", targetSoc);
+    }
+
+    String batteryDetail(Instant now) {
+        StringBuilder text = new StringBuilder();
+        boolean oldReading = batteryIsStale(now);
+        if (!oldReading && charging != null && !charging.trim().isEmpty()) text.append(charging);
+        if (!oldReading && minutesToFull > 0) {
+            if (text.length() > 0) text.append(" · ");
+            text.append(minutesToFull).append(" min to full");
+        }
+        if (!oldReading && Double.isFinite(rangeKm) && rangeKm >= 0) {
+            if (text.length() > 0) text.append(" · ");
+            text.append(Math.round(rangeKm)).append(" km estimated range");
+        }
+        return text.toString();
+    }
+
+    static String formatTime(Instant instant) {
+        return LOCAL_TIME.format(instant);
+    }
+
+    private static String nullableText(JSONObject json, String key) {
+        return json.isNull(key) ? null : json.optString(key, null);
+    }
+
+    private static Instant instant(JSONObject json, String key) {
+        String value = nullableText(json, key);
+        if (value == null) return null;
+        try {
+            return OffsetDateTime.parse(value).toInstant();
+        } catch (DateTimeParseException ex) {
+            return null;
+        }
+    }
+}

@@ -1,0 +1,290 @@
+"""Private loopback API for the Android charge advisor."""
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import math
+import os
+import re
+import socket
+import threading
+import time
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from common import UTC, get_state, init_db, now, set_state, stamp
+from car import number, plan as calculate_plan, vehicle
+from notify import advice_rows, format_weekly, label
+from predict import latest
+
+DEFAULT_PORT = 8788
+REFRESH_SECONDS = 60
+FORECAST_MAX_AGE = timedelta(hours=36)
+BODY_LIMIT = 4096
+DEVICE_TOKEN_KEY = 'phone_device_token'
+API_TOKEN = re.compile(r'[A-Za-z0-9_-]{43,128}')
+DEVICE_TOKEN = re.compile(r'[!-~]{16,3072}')
+log = logging.getLogger(__name__)
+
+
+def iso_utc(value):
+    return value.astimezone(UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def cached_reading(at):
+    reading = get_state('car_soc')
+    if not isinstance(reading, dict):
+        return None
+    soc, observed = reading.get('soc'), reading.get('updated')
+    if (type(soc) not in (float, int) or not 0 <= soc <= 100
+            or type(observed) is not int or not 0 < observed <= stamp(at)):
+        return None
+    expires = observed + int(number('SOC_MAX_AGE_HOURS', 12) * 3600)
+    return dict(reading, stale=expires <= stamp(at), expires=expires)
+
+
+def forecast_issue(at):
+    document = latest()
+    if not isinstance(document, dict):
+        return None
+    try:
+        issue = datetime.fromisoformat(document['issued'].replace('Z', '+00:00'))
+        if stamp(issue) > stamp(at):
+            return None
+        return issue
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def optional_nonnegative(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def charging_forecast(rows, at, reading, forecast_expires):
+    result = {'window': None, 'target_soc': None, 'summary': None, 'valid_until': None}
+    if reading is None:
+        result['summary'] = 'Battery reading unavailable. Refresh to try the car again.'
+        return result
+    if reading['stale']:
+        result['summary'] = 'The last battery reading is too old for a charging plan.'
+        return result
+    if not rows:
+        result['summary'] = 'Charging plan unavailable. There is no current price forecast.'
+        return result
+    try:
+        plan = calculate_plan(rows, at, reading=reading)
+    except Exception:
+        log.exception('Could not calculate the phone charging plan')
+        result['summary'] = 'Charging plan unavailable. Check the Pi logs.'
+        return result
+    if plan['status'] != 'ok':
+        result['summary'] = plan['status']
+        return result
+    if not plan['sessions']:
+        result['summary'] = 'No charging is needed for the planned trips in this outlook.'
+        return result
+
+    first, *later = plan['sessions']
+    lines = [f"First session: {first['grid_kwh']:.1f} kWh, about €{first['cost']:.2f}."]
+    for session in later[:2]:
+        lines.append(f"Then {label(session)}: {session['grid_kwh']:.1f} kWh, "
+                     f"target {session['target_soc']:.0f}%.")
+    if len(later) > 2:
+        lines.append('More charging may be needed later in the week.')
+    if plan['reason'].startswith('Charge ahead:'):
+        lines.append(plan['reason'])
+    # A phone may still have the snapshot while offline. Give it a safe cutoff to hide old advice.
+    expires = min(first['end'], reading['expires'], stamp(forecast_expires))
+    return {'window': label(first), 'target_soc': round(first['target_soc'], 1),
+            'summary': '\n'.join(lines), 'valid_until': iso_utc(datetime.fromtimestamp(expires, UTC))}
+
+
+class PhoneStatus:
+    def __init__(self):
+        self._refresh_lock = threading.Lock()
+        self._last_refresh = float('-inf')
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_key = None
+        self._forecast = self._plan = None
+
+    def snapshot(self, at=None):
+        at = at or now()
+        reading = cached_reading(at)
+        battery = {'soc': None, 'observed_at': None, 'expires_at': None, 'stale': True,
+                   'charging': None, 'range_km': None, 'minutes_to_full': None}
+        if reading is not None:
+            charging = reading.get('charging')
+            battery.update(soc=reading['soc'], observed_at=iso_utc(datetime.fromtimestamp(reading['updated'], UTC)),
+                           expires_at=iso_utc(datetime.fromtimestamp(reading['expires'], UTC)),
+                           stale=reading['stale'], charging=charging if isinstance(charging, str) else None,
+                           range_km=optional_nonnegative(reading.get('range_km')),
+                           minutes_to_full=optional_nonnegative(reading.get('minutes_to_full')))
+
+        issue = forecast_issue(at)
+        forecast_expires = issue + FORECAST_MAX_AGE if issue is not None else None
+        current = forecast_expires is not None and at < forecast_expires
+        # A new quarter, forecast run or battery measurement can change the plan.
+        key = ((stamp(at) + 899) // 900, issue, current, *battery.values())
+        with self._snapshot_lock:
+            if key != self._snapshot_key:
+                forecast = {'summary': None, 'issued_at': iso_utc(issue) if issue is not None else None}
+                rows = []
+                if current:
+                    try:
+                        rows = advice_rows(at)
+                        if rows:
+                            outlook = format_weekly(rows, at).replace('**', '')
+                            forecast['summary'] = '\n'.join(line for line in outlook.splitlines()
+                                                            if not line.startswith(('React ', 'Recent ratings:')))
+                    except (KeyError, TypeError, ValueError):
+                        log.warning('The saved forecast could not be formatted for the phone')
+                self._forecast, self._plan = forecast, charging_forecast(rows, at, reading, forecast_expires)
+                self._snapshot_key = key
+            return {'battery': battery, 'plan': self._plan, 'forecast': self._forecast,
+                    'updated_at': iso_utc(at), 'refreshing': self._refresh_lock.locked()}
+
+    def refresh(self):
+        # A parked car or slow provider must not tie up duplicate refreshes.
+        if self._refresh_lock.acquire(blocking=False):
+            try:
+                tick = time.monotonic()
+                if tick - self._last_refresh >= REFRESH_SECONDS:
+                    self._last_refresh = tick
+                    try:
+                        vehicle()
+                    except Exception:
+                        log.warning('Phone battery refresh failed. Keeping the last known reading.')
+            finally:
+                self._refresh_lock.release()
+        return self.snapshot()
+
+
+class PhoneHandler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def setup(self):
+        self.request.settimeout(8)
+        super().setup()
+
+    def log_message(self, _format, *args):
+        # Never log request headers, paths, or bodies. They may contain secrets.
+        pass
+
+    def _json(self, code, payload):
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        self.close_connection = True
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(encoded)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Connection', 'close')
+        if code == 401:
+            self.send_header('WWW-Authenticate', 'Bearer')
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def send_error(self, code, message=None, explain=None):
+        self._json(code, {'error': self.responses.get(code, ('Request failed',))[0]})
+
+    def _authorized(self):
+        values = self.headers.get_all('Authorization') or []
+        if len(values) != 1:
+            return False
+        scheme, _, secret = values[0].partition(' ')
+        return scheme.lower() == 'bearer' and hmac.compare_digest(secret.encode('utf-8'), self.server.api_token)
+
+    def _length(self):
+        values = self.headers.get_all('Content-Length') or []
+        if self.headers.get('Transfer-Encoding') or len(values) > 1:
+            return None
+        if not values:
+            return 0
+        if not re.fullmatch(r'[0-9]{1,10}', values[0]):
+            return None
+        return int(values[0])
+
+    def _dispatch(self, method):
+        try:
+            if not self._authorized():
+                return self._json(401, {'error': 'Invalid or missing bearer token.'})
+            length = self._length()
+            if length is None:
+                return self._json(400, {'error': 'Invalid request length.'})
+            if length > BODY_LIMIT:
+                return self._json(413, {'error': 'Request body is too large.'})
+            body = self.rfile.read(length) if length else b''
+            if len(body) != length:
+                return self._json(400, {'error': 'Incomplete request body.'})
+
+            if method == 'GET' and self.path == '/v1/status' and length == 0:
+                return self._json(200, self.server.status.snapshot())
+            if method == 'POST' and self.path == '/v1/refresh' and length == 0:
+                return self._json(200, self.server.status.refresh())
+            if self.path == '/v1/device' and method == 'PUT':
+                if self.headers.get_content_type() != 'application/json':
+                    return self._json(415, {'error': 'Use application/json.'})
+                try:
+                    content = json.loads(body)
+                except ValueError:
+                    return self._json(400, {'error': 'Invalid JSON body.'})
+                if (not isinstance(content, dict) or set(content) != {'token'}
+                        or not isinstance(content['token'], str) or not DEVICE_TOKEN.fullmatch(content['token'])):
+                    return self._json(400, {'error': 'Provide a valid device token.'})
+                if get_state(DEVICE_TOKEN_KEY) != content['token']:
+                    set_state(DEVICE_TOKEN_KEY, content['token'])
+                return self._json(200, {'registered': True})
+            if self.path in {'/v1/status', '/v1/refresh', '/v1/device'}:
+                return self._json(400, {'error': 'Unsupported method or request body.'})
+            return self._json(404, {'error': 'Endpoint not found.'})
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            # A disconnected client should not create repeated service errors.
+            self.close_connection = True
+        except Exception:
+            log.error('Phone API request failed')
+            self._json(500, {'error': 'The Pi could not complete this request.'})
+
+    def do_GET(self):
+        self._dispatch('GET')
+
+    def do_POST(self):
+        self._dispatch('POST')
+
+    def do_PUT(self):
+        self._dispatch('PUT')
+
+
+def make_server(token, port=DEFAULT_PORT, status=None):
+    if not API_TOKEN.fullmatch(token):
+        raise ValueError('Set PHONE_API_TOKEN to a dedicated random URL-safe token of at least 43 characters.')
+    server = ThreadingHTTPServer(('127.0.0.1', port), PhoneHandler)
+    server.api_token = token.encode('ascii')
+    server.status = status if status is not None else PhoneStatus()
+    return server
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    try:
+        port = int(os.getenv('PHONE_API_PORT', str(DEFAULT_PORT)))
+        if not 1 <= port <= 65535:
+            raise ValueError('PHONE_API_PORT must be between 1 and 65535.')
+        with make_server(os.getenv('PHONE_API_TOKEN', '').strip(), port) as server:
+            init_db()
+            log.info('Phone API listening on loopback port %s', port)
+            server.serve_forever()
+    except ValueError:
+        log.error('Invalid PHONE_API_PORT or PHONE_API_TOKEN. Generate the token with secrets.token_urlsafe(32).')
+        return 2
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

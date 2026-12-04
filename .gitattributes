@@ -5,3 +5,5 @@
 *.yml text eol=lf
 *.md text eol=lf
 .env.example text eol=lf
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf

@@ -1,13 +1,13 @@
 # Electricity forecasts + Polestar charging advisor
 
-A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, learns from new data and sends WhatsApp messages. Text `charge` for a current battery reading and plan or `forecast` for the seven-day outlook. The app uses the public Zonneplan price feed without a Zonneplan login.
+A headless Python app for Raspberry Pi 4/5. It collects **Zonneplan all-in import prices (€/kWh)**, builds seven-day estimates, and learns from new data. The optional Android app shows your Polestar battery, charging plan and seven-day outlook. The app uses the public Zonneplan price feed without a Zonneplan login.
 
 ## What you get
 
 - Daily at **15:30 Europe/Amsterdam**: tomorrow's best configurable charging window, most expensive hour, yesterday's model error, and optional car charging recommendations.
 - At most one cheap-window alert per local day: a window starting within two hours and wholly inside the next 24 hours, whose average upper estimate is below the cheapest 15% of the previous 30 complete days. Alerts start only after that history exists.
 - Sunday at **18:00**: all seven days of the outlook, including each day's average and cheapest charging window. It also shows how far-ahead estimates performed once enough days can be scored.
-- After three consecutive days of failed price or weather fetches: a WhatsApp alert. Pending messages retry until they expire.
+- After three consecutive days of failed price or weather fetches: an alert through the selected notification channel. Pending Android and WhatsApp messages retry until they expire.
 - SQLite history, forecast snapshots, daily MAE/interval coverage and model comparison logs. Published price rows are explicitly distinguished from model estimates.
 
 All ordinary days have 96 quarter-hour intervals. Amsterdam spring/autumn clock changes have **92/100** intervals. Storage uses UTC timestamps. Schedules, days, lags and messages use Europe/Amsterdam. Window labels include timezone abbreviations when the clock changes or a local hour repeats.
@@ -23,9 +23,13 @@ bash setup.sh
 sudo nano /opt/electricity-forecast/.env
 ```
 
-The installer creates a dedicated unprivileged user, copies the app to `/opt/electricity-forecast`, installs dependencies into a virtual environment and installs both services. It preserves existing data and secrets.
+The installer creates a dedicated unprivileged user, copies the app to `/opt/electricity-forecast`, installs dependencies into a virtual environment and installs the systemd units. It preserves existing data and secrets.
 
-## Set up WhatsApp
+## Android app, widget and notifications
+
+Follow the [Android setup guide](ANDROID.md) to connect the app to your Pi, add the Polestar widget and receive free push notifications. The app can refresh in the background through a dedicated Cloudflare Tunnel hostname protected by Cloudflare Access.
+
+## Optional WhatsApp notifications
 
 Register your sender, create the approved templates, and configure the Pi by following [the WhatsApp setup guide](WHATSAPP.md). Text `start` once to enable scheduled updates. Send `charge` or `forecast` whenever you want an update. Set `NOTIFICATION_CHANNEL=off` while completing setup if you want to collect prices with messaging paused.
 

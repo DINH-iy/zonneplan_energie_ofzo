@@ -1,0 +1,71 @@
+# Android charging advisor
+
+The Android app shows the last Polestar battery reading and when the car reported it, the recommended charging window and target, and seven days of all-in Zonneplan prices. The home-screen widget shows the battery and charging recommendation with a **Refresh** button. Remote refresh reads the car through the Polestar connection already configured on the Pi. If the car last reported an old reading, the app shows that reading's age and the planner withholds its battery-based target when the reading expires.
+
+The Pi sends push notifications for the 15:30 Amsterdam daily update, the Sunday 18:00 outlook, qualifying cheap windows and repeated fetch failures. [Firebase Cloud Messaging](https://firebase.google.com/products/cloud-messaging/) has no per-message fees. The phone needs an internet connection and Google Play services for push delivery. A user can verify the seven-day outlook and widget without Firebase once the HTTPS connection is configured.
+
+## 1. Start the private API on the Pi
+
+Update the project checkout and run `bash setup.sh` from it. The installer leaves the current configuration, database and logs in place. Generate an app-specific key, then open the installed configuration.
+
+```bash
+openssl rand -hex 32
+sudo nano /opt/electricity-forecast/.env
+```
+
+Paste that value after `PHONE_API_TOKEN=`. Keep it private. Set `NOTIFICATION_CHANNEL=off` until the phone and Firebase are paired. Start the separate API service and check that requests without the phone key get HTTP 401.
+
+```bash
+sudo systemctl enable --now electricity-phone-api.service
+curl -sS -o /dev/null -w 'HTTP %{http_code}\n' http://127.0.0.1:8788/v1/status
+```
+
+## 2. Connect through Cloudflare
+
+Use a dedicated hostname, for example `charge.dinnyvanhuizen.com`. Choose an existing tunnel with a connector on the Pi. The `127.0.0.1` address below is relative to that connector. If your existing tunnels run on another computer, create a separate tunnel whose connector runs on the Pi.
+
+1. In Cloudflare Zero Trust, create a [service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/) for this phone, with an expiry you can track. Save the **Client ID** and **Client Secret** privately.
+2. Under **Access controls → Applications**, add a [self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the full hostname. Add a **Service Auth** policy whose **Include** rule selects that specific service token. Enable the **401 response for Service Auth policies** setting if shown.
+3. Add a [published application route](https://developers.cloudflare.com/tunnel/get-started/) to the Pi tunnel for the same hostname, with origin `http://127.0.0.1:8788`. Under the route's origin settings, enable [Protect with Access](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access) and select the Access application audience.
+4. Open `https://charge.dinnyvanhuizen.com/v1/status` in a browser before pairing. Cloudflare should deny access or request authorization. No Polestar data should appear.
+
+The phone sends the Cloudflare credentials and the Pi's app-specific key over HTTPS on each request. This lets **Refresh** work on school Wi-Fi or mobile data without connecting a phone VPN or opening a new inbound port on your router. A dedicated route keeps setup scoped to this app.
+
+## 3. Build, install, and pair the Android app
+
+For push alerts, create a Firebase project on the free Spark plan. [Register the Android app](https://firebase.google.com/docs/android/setup) with package name `nl.electricityforecast.phone`. Download the generated `google-services.json` into `android/app/` before building. You can build and use the widget before setting up notifications.
+
+Open the `android/` directory in Android Studio, install Android SDK 36 if prompted, use JDK 17 or newer, and run the `app` configuration on your phone. You can also build from the `android/` directory with `gradlew.bat assembleDebug` on Windows or `./gradlew assembleDebug` on Linux. The resulting APK is `app/build/outputs/apk/debug/app-debug.apk`.
+
+In the app's settings, enter the HTTPS address of the Cloudflare hostname, the value of `PHONE_API_TOKEN` and the two Cloudflare service token values. Save and tap **Refresh** once, then test on mobile data. To place the widget, long-press a blank part of your Android home screen, choose **Widgets**, and select **Electricity Forecast**. If the app shows **Enable notifications**, tap it and allow alerts.
+
+## 4. Turn on push notifications
+
+Use a Firebase service account with permission to send FCM messages for the project. See the [FCM HTTP v1 setup](https://firebase.google.com/docs/cloud-messaging/send/v1-api). Copy its private key file to the Pi through a private transfer. Move it into a directory readable by the service account and remove any staging copy after installation.
+
+```bash
+sudo install -d -o root -g electricity-forecast -m 750 /opt/electricity-forecast/secrets
+sudo install -o root -g electricity-forecast -m 640 /path/to/firebase-service-account.json \
+  /opt/electricity-forecast/secrets/firebase-service-account.json
+sudo nano /opt/electricity-forecast/.env
+```
+
+Set these values in `.env`, then restart the forecaster and enable the push worker. The Firebase private key stays on the Pi.
+
+```dotenv
+NOTIFICATION_CHANNEL=android
+FCM_SERVICE_ACCOUNT_FILE=/opt/electricity-forecast/secrets/firebase-service-account.json
+```
+
+```bash
+sudo systemctl restart electricity-forecast.service
+sudo systemctl enable --now electricity-phone-push.service
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
+  /opt/electricity-forecast/phone_push.py --send-test
+```
+
+Open the app and save its connection settings before sending the test so it can register this phone for delivery. Pairing another phone replaces the previous push recipient. If you change the Cloudflare token, save the replacement in the app. If you change the app-specific key in `.env`, restart `electricity-phone-api.service` and save the new key in the app.
+
+```bash
+sudo journalctl -u electricity-phone-api.service -u electricity-phone-push.service -n 50 --no-pager
+```

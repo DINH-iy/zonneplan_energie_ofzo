@@ -110,6 +110,10 @@ def init_db():
           key TEXT PRIMARY KEY, template TEXT, variables TEXT, body TEXT,
           created INTEGER NOT NULL, expires INTEGER NOT NULL, retry_at INTEGER NOT NULL,
           sent INTEGER, provider_sid TEXT, failed INTEGER, rating INTEGER);
+        CREATE TABLE IF NOT EXISTS phone_outbox(
+          key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+          created INTEGER NOT NULL, expires INTEGER NOT NULL, retry_at INTEGER NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0, sent INTEGER, failed INTEGER);
         ''')
 
 
@@ -133,6 +137,6 @@ def charge_quarters():
 
 def notification_channel():
     value = os.getenv('NOTIFICATION_CHANNEL', 'discord').strip().lower()
-    if value not in {'whatsapp', 'discord', 'off'}:
-        raise ValueError('NOTIFICATION_CHANNEL must be whatsapp, discord, or off')
+    if value not in {'android', 'whatsapp', 'discord', 'off'}:
+        raise ValueError('NOTIFICATION_CHANNEL must be android, whatsapp, discord, or off')
     return value

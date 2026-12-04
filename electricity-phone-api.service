@@ -1,0 +1,27 @@
+[Unit]
+Description=Private Polestar and electricity forecast API for Android
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=electricity-forecast
+Group=electricity-forecast
+WorkingDirectory=/opt/electricity-forecast
+EnvironmentFile=/opt/electricity-forecast/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/phone_api.py
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/electricity-forecast/data /opt/electricity-forecast/logs
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

@@ -144,7 +144,7 @@ def car_message(rows, at):
     return '\n'.join(lines)
 
 
-def format_daily(rows, at):
+def format_daily(rows, at, *, include_car=True):
     tomorrow = at.astimezone(TZ).date() + timedelta(days=1)
     target = [r for r in rows if local(r['ts']).date() == tomorrow]
     duration = charge_quarters()
@@ -161,7 +161,8 @@ def format_daily(rows, at):
     error = accuracy(1, at)
     if error is not None:
         lines.append(f'Yesterday’s next-day forecast missed by €{error:.3f}/kWh on average.')
-    lines.extend(['', car_message(rows, at)])
+    if include_car:
+        lines.extend(['', car_message(rows, at)])
     if notification_channel() == 'discord' and feedback_enabled():
         lines.extend(['', 'React with thumbs up or thumbs down to rate this advice.'])
     return '\n'.join(lines)
@@ -183,6 +184,11 @@ def daily(rows, at=None):
         queue(key, at, expires, template='daily', variables=variables)
     elif channel == 'discord':
         enqueue(key, format_daily(rows, at), expires, at)
+    elif channel == 'android':
+        from phone_push import queue
+
+        # The Android app retrieves private battery and plan details over its paired API.
+        queue(key, 'daily', format_daily(rows, at, include_car=False), expires, at)
 
 
 def cheap_alert(rows, at=None):
@@ -223,7 +229,12 @@ def cheap_alert(rows, at=None):
     text = (f"**Cheap charging window in {wait:.1f} h**\n{label(w)} · {kind} "
             f"€{w['p10']:.3f}–€{w['p90']:.3f}/kWh all-in. Below historical {percentile:g}th percentile. "
             'Good time to charge if needed.')
-    enqueue(key, text, expires, at)
+    if channel == 'android':
+        from phone_push import queue
+
+        queue(key, 'cheap', text, expires, at)
+    else:
+        enqueue(key, text, expires, at)
 
 
 def format_weekly(rows, at):
@@ -304,11 +315,12 @@ def weekly(rows, at=None):
     at = at or now()
     year, week, _ = at.astimezone(TZ).date().isocalendar()
     key = f'weekly:{year}-{week}'
-    table = 'whatsapp_outbox' if channel == 'whatsapp' else 'outbox'
+    table = {'whatsapp': 'whatsapp_outbox', 'android': 'phone_outbox', 'discord': 'outbox'}[channel]
+    stored_key = f'android:{key}' if channel == 'android' else key
     with db() as c:
         # The Sunday scheduler can run again before midnight, even if delivery
         # is pending. Skip the history scan once this week's message is queued.
-        if c.execute(f'SELECT 1 FROM {table} WHERE key=?', (key,)).fetchone():
+        if c.execute(f'SELECT 1 FROM {table} WHERE key=?', (stored_key,)).fetchone():
             return
         if channel == 'whatsapp':
             quality = forecast_quality(c, days=56, at=at, complete_estimates_only=True)
@@ -318,4 +330,11 @@ def weekly(rows, at=None):
 
         queue(key, at, at+timedelta(hours=12), template='weekly', variables=weekly_variables(rows, at, quality))
         return
-    enqueue(key, format_weekly(rows, at), at+timedelta(hours=12), at)
+    message = format_weekly(rows, at)
+    expires = at+timedelta(hours=12)
+    if channel == 'android':
+        from phone_push import queue
+
+        queue(key, 'weekly', message, expires, at)
+    else:
+        enqueue(key, message, expires, at)

@@ -1,0 +1,58 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application' version '8.10.1'
+}
+
+def appPackage = 'nl.electricityforecast.phone'
+def firebasePath = providers.environmentVariable('GOOGLE_SERVICES_JSON').orNull
+def firebaseConfig = firebasePath ? rootProject.file(firebasePath) : file('google-services.json')
+def firebaseValues = [:]
+if (firebaseConfig.isFile()) {
+    def config = new JsonSlurper().parse(firebaseConfig)
+    def androidClient = config.client.find {
+        it.client_info.android_client_info?.package_name == appPackage
+    }
+    if (!androidClient) {
+        throw new GradleException("Firebase configuration has no Android app for ${appPackage}")
+    }
+    firebaseValues = [
+        firebase_app_id: androidClient.client_info.mobilesdk_app_id,
+        firebase_api_key: androidClient.api_key?.find()?.current_key,
+        firebase_project_id: config.project_info.project_id,
+        firebase_sender_id: config.project_info.project_number,
+    ]
+    if (firebaseValues.values().any { !it || !(it ==~ /[a-zA-Z0-9_:\-]+/) }) {
+        throw new GradleException('Firebase configuration is missing or has invalid app identifiers')
+    }
+} else if (firebasePath) {
+    throw new GradleException('GOOGLE_SERVICES_JSON does not point to a readable file')
+}
+
+android {
+    namespace appPackage
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId appPackage
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+
+        ['firebase_app_id', 'firebase_api_key', 'firebase_project_id', 'firebase_sender_id'].each {
+            resValue 'string', it, firebaseValues[it] ?: ''
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.firebase:firebase-messaging:24.1.2'
+    testImplementation 'junit:junit:4.13.2'
+}

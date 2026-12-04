@@ -17,7 +17,8 @@ sudo mkdir -p "$TARGET/data" "$TARGET/logs"
 if [[ "$SOURCE" != "$TARGET" ]]; then
   # Never overwrite secrets, live SQLite files, models or existing logs.
   sudo rsync -a --exclude=.git --exclude=.venv --exclude=.env --exclude=data --exclude=logs \
-    --exclude=__pycache__ --exclude=.runtime "$SOURCE/" "$TARGET/"
+    --exclude=__pycache__ --exclude=.runtime --exclude=/android/ --exclude=/secrets/ \
+    --exclude=firebase-service-account.json --exclude=google-services.json "$SOURCE/" "$TARGET/"
 fi
 sudo python3 -m venv "$TARGET/.venv"
 sudo "$TARGET/.venv/bin/python" -m pip install -r "$TARGET/requirements.txt"
@@ -29,6 +30,8 @@ sudo chmod 640 "$TARGET/.env"
 sudo chown -R electricity-forecast:electricity-forecast "$TARGET/data" "$TARGET/logs"
 sudo install -m 644 "$TARGET/electricity-forecast.service" /etc/systemd/system/electricity-forecast.service
 sudo install -m 644 "$TARGET/electricity-whatsapp.service" /etc/systemd/system/electricity-whatsapp.service
+sudo install -m 644 "$TARGET/electricity-phone-api.service" /etc/systemd/system/electricity-phone-api.service
+sudo install -m 644 "$TARGET/electricity-phone-push.service" /etc/systemd/system/electricity-phone-push.service
 sudo systemctl daemon-reload
 echo 'Installed. Set up your notification channel in /opt/electricity-forecast/.env.'
 echo 'Then test and start using the commands in README.md.'

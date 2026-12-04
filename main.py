@@ -31,9 +31,15 @@ def failure_tracking(status, at):
                 from whatsapp_service import queue
 
                 queue(key, at, expires, template='alert', variables=alert_variables(source, state['count']))
-            elif channel == 'discord':
-                enqueue(key, f'**Data fetch issue**\n{source} fetch failed on {state["count"]} consecutive days. '
-                        'Forecast/charging advice may be stale. Check Pi logs and internet.', expires, at)
+            elif channel in {'android', 'discord'}:
+                message = (f'**Data fetch issue**\n{source} fetch failed on {state["count"]} consecutive days. '
+                           'Forecast/charging advice may be stale. Check Pi logs and internet.')
+                if channel == 'android':
+                    from phone_push import queue
+
+                    queue(key, 'alert', message, expires, at)
+                else:
+                    enqueue(key, message, expires, at)
 
 
 def daily_job(at=None, *, summarize=True):
@@ -50,6 +56,15 @@ def daily_job(at=None, *, summarize=True):
     bundle = train(at)
     predict(bundle, at)
     if summarize:
+        if notification_channel() == 'android':
+            # Refresh the private measurement before the phone receives the public price summary.
+            # The daily report should still go out when the optional Polestar service is down.
+            try:
+                from car import vehicle
+
+                vehicle()
+            except Exception as exc:
+                log.warning('Could not update the phone battery reading (%s)', type(exc).__name__)
         daily(advice_rows(at), at)
     flush()
     # Regional weather is optional during outages. Track its failure streak but
@@ -180,7 +195,7 @@ def main():
             print(message.replace('**', ''))
     if args.test_discord:
         if notification_channel() != 'discord':
-            parser.exit(1, 'Discord is disabled. To test WhatsApp, text charge to the advisor number.\n')
+            parser.exit(1, 'Discord is disabled. Check the setup instructions for your selected channel.\n')
         from notify import enqueue, flush
         at = now()
         enqueue(f'test:{stamp(at)}', 'Electricity advisor connected. Prices are all-in €/kWh. Times are Europe/Amsterdam.',
