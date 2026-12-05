@@ -16,7 +16,7 @@ from polestar import PolestarError, read_battery
 
 log = logging.getLogger(__name__)
 MIN_CHARGE_QUARTERS = 4
-PLANNING_SECONDS = 3.0
+PLANNING_SECONDS = 6.0
 ENERGY_TOLERANCE = 1e-6
 
 
