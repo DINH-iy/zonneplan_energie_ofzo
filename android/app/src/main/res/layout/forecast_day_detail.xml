@@ -8,7 +8,8 @@
         <TextView android:id="@+id/forecast_day_title" style="@style/ForecastHeading"
             android:layout_width="match_parent" android:layout_height="wrap_content" />
         <TextView android:id="@+id/forecast_day_window" style="@style/ForecastMeta"
-            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" />
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp"
+            android:drawableStart="@drawable/charge_icon_zap" android:drawablePadding="5dp" />
         <nl.electricityforecast.phone.PriceChartView android:id="@+id/forecast_day_chart"
             android:layout_width="match_parent" android:layout_height="216dp" android:layout_marginTop="12dp" />
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"

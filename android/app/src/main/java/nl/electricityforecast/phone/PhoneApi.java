@@ -45,6 +45,11 @@ final class PhoneApi {
                 MAX_RESPONSE, cancellation);
     }
 
+    JSONObject accuracy(int days, int lead, Cancellation cancellation) throws IOException, JSONException {
+        return request("GET", "/v1/accuracy?days=" + days + "&lead=" + lead, null, 15000,
+                MAX_PRICE_RESPONSE, cancellation);
+    }
+
     private JSONObject request(String method, String path, byte[] body, int readTimeout)
             throws IOException, JSONException {
         return request(method, path, body, readTimeout, MAX_RESPONSE, null);

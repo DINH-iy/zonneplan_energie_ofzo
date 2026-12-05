@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:baselineAligned="false">
+        <com.google.android.material.button.MaterialButton android:id="@+id/accuracy_lead"
+            style="@style/ForecastAction" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:layout_marginEnd="8dp" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/accuracy_day"
+            style="@style/ForecastAction" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" />
+    </LinearLayout>
+
+    <TextView android:id="@+id/accuracy_status" style="@style/ForecastMeta"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="10dp" android:accessibilityLiveRegion="polite" />
+
+    <LinearLayout android:id="@+id/accuracy_comparison" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+        <TextView android:id="@+id/accuracy_error" style="@style/ForecastHeading"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" android:textSize="17sp" />
+        <TextView style="@style/ForecastMeta" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="2dp"
+            android:text="@string/accuracy_units" />
+        <nl.electricityforecast.phone.PriceChartView android:id="@+id/accuracy_chart"
+            android:layout_width="match_parent" android:layout_height="205dp"
+            android:layout_marginTop="8dp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="4dp">
+            <TextView style="@style/ForecastMeta" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:text="@string/accuracy_actual"
+                android:textColor="@color/forecast_orange" />
+            <TextView style="@style/ForecastMeta" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:text="@string/accuracy_estimate"
+                android:textColor="@color/forecast_estimate" />
+        </LinearLayout>
+        <TextView android:id="@+id/accuracy_selection" style="@style/ForecastBody"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite" android:layout_marginTop="8dp" />
+    </LinearLayout>
+</merge>

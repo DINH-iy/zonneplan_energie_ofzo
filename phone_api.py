@@ -70,7 +70,8 @@ def optional_nonnegative(value):
 
 
 def charging_forecast(rows, at, reading, forecast_expires):
-    result = {'window': None, 'target_soc': None, 'summary': None, 'valid_until': None}
+    result = {'window': None, 'target_soc': None, 'summary': None, 'valid_until': None,
+              'start_at': None, 'end_at': None, 'duration_minutes': None, 'price_status': None}
     if reading is None:
         result['summary'] = 'Battery reading unavailable. Refresh to try the car again.'
         return result
@@ -103,9 +104,15 @@ def charging_forecast(rows, at, reading, forecast_expires):
     if plan['reason'].startswith('Charge ahead:'):
         lines.append(plan['reason'])
     # A phone may still have the snapshot while offline. Give it a safe cutoff to hide old advice.
-    expires = min(first['end'], reading['expires'], stamp(forecast_expires))
+    start, end = first['start'], first['end']
+    expires = min(end, reading['expires'], stamp(forecast_expires))
+    # advice_rows has already replaced individual estimates with current published quotes.
+    published = {row['ts'] for row in rows if row.get('source') == 'published'}
     return {'window': label(first), 'target_soc': round(first['target_soc'], 1),
-            'summary': '\n'.join(lines), 'valid_until': iso_utc(datetime.fromtimestamp(expires, UTC))}
+            'summary': '\n'.join(lines), 'valid_until': iso_utc(datetime.fromtimestamp(expires, UTC)),
+            'start_at': iso_utc(datetime.fromtimestamp(start, UTC)),
+            'end_at': iso_utc(datetime.fromtimestamp(end, UTC)), 'duration_minutes': (end - start) // 60,
+            'price_status': 'published' if all(ts in published for ts in range(start, end, 900)) else 'estimate'}
 
 
 def price_series(start, days, at):
@@ -157,11 +164,56 @@ def price_history(days, at):
     return {'days': result}
 
 
+def price_accuracy(days, lead, at):
+    """Pair a single as-issued forecast per delivery day with official quotes."""
+    today = at.astimezone(TZ).date()
+    begin = today - timedelta(days=days)
+    result = []
+    # Match the saved daily score for lead one and the weekly score's issue selection for later leads.
+    issue_query = 'SELECT MAX(issued) FROM forecasts WHERE issued>=? AND issued<?'
+    if lead == 1:
+        issue_query += " AND ts=? AND source IN ('model','baseline')"
+    sources = ('model', 'baseline') if lead == 1 else ('estimate', None)
+    with db() as c:
+        c.execute('BEGIN')  # Select the issue and all its paired prices from one consistent snapshot.
+        for offset in range(days):
+            day = begin + timedelta(days=offset)
+            issue_day = day - timedelta(days=lead)
+            expected = quarters(day)
+            issue_bounds = (stamp(midnight(issue_day)), stamp(midnight(issue_day + ONE_DAY)))
+            if lead == 1:
+                issue_bounds += (expected[0],)
+            issued = c.execute(issue_query, issue_bounds).fetchone()[0]
+            if issued is None:
+                continue
+            pairs = c.execute('''SELECT p.ts, p.price AS actual, f.p50, f.p10, f.p90
+                                 FROM prices p LEFT JOIN forecasts f ON f.ts=p.ts AND f.issued=?
+                                   AND f.source IN (?,?)
+                                 WHERE p.ts>=? AND p.ts<? ORDER BY p.ts''',
+                              (issued, *sources, expected[0], expected[-1] + 900)).fetchall()
+            if [r['ts'] for r in pairs] != expected:
+                continue
+            # A missing quarter makes the day unusable, and earlier runs must not fill gaps.
+            if any(not all(isinstance(value, (float, int)) and math.isfinite(value) for value in tuple(r)[1:])
+                   for r in pairs):
+                continue
+            error = sum(abs(r['actual'] - r['p50']) for r in pairs) / len(pairs)
+            result.append(dict(date=day.isoformat(), mae=error, quarters=[dict(r) for r in pairs]))
+    return {'days': result, 'lead': lead, 'unit': 'EUR/kWh all-in', 'timezone': 'Europe/Amsterdam'}
+
+
 def price_data(path, query, at):
     fields = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
     parameters = dict(fields)
     if len(fields) != len(parameters):
         raise ValueError('Query fields must appear once.')
+    if path == '/v1/accuracy':
+        days = parameters.get('days', '14')
+        lead = parameters.get('lead', '2')
+        if (parameters.keys() - {'days', 'lead'} or not re.fullmatch(r'[1-9]|1[0-4]', days)
+                or not re.fullmatch(r'[1-7]', lead)):
+            raise ValueError('Choose 1 to 14 days and a lead from 1 to 7.')
+        return price_accuracy(int(days), int(lead), at)
     if path == '/v1/history':
         days = parameters.get('days', '30')
         if parameters.keys() - {'days'} or days not in {'7', '30', '90'}:
@@ -304,13 +356,15 @@ class PhoneHandler(BaseHTTPRequestHandler):
             if method == 'POST' and self.path == '/v1/refresh' and length == 0:
                 return self._json(200, self.server.status.refresh())
             path, _, query = self.path.partition('?')
-            if path in {'/v1/prices', '/v1/history'}:
+            if path in {'/v1/prices', '/v1/history', '/v1/accuracy'}:
                 if method != 'GET' or length:
                     return self._json(400, {'error': 'This endpoint only accepts GET without a request body.'})
                 try:
                     response = price_data(path, query, now())
                 except ValueError:
-                    return self._json(400, {'error': 'Invalid price date or history period.'})
+                    error = ('Choose 1 to 14 days and a lead from 1 to 7.' if path == '/v1/accuracy'
+                             else 'Invalid price date or history period.')
+                    return self._json(400, {'error': error})
                 return self._json(200, response)
             if self.path == '/v1/device' and method == 'PUT':
                 if self.headers.get_content_type() != 'application/json':

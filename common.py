@@ -87,6 +87,9 @@ def init_db():
         c.executescript('''
         CREATE TABLE IF NOT EXISTS prices(
           ts INTEGER PRIMARY KEY, price REAL NOT NULL, first_seen INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS training_price_archive(
+          ts INTEGER PRIMARY KEY, price REAL NOT NULL, imported INTEGER NOT NULL,
+          source TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS weather(
           issued INTEGER NOT NULL, ts INTEGER NOT NULL, temperature REAL, wind REAL,
           solar REAL, cloud REAL, PRIMARY KEY(issued,ts));

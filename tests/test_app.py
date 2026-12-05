@@ -206,16 +206,23 @@ class AppTests(unittest.TestCase):
         first, late = quarters(day)[:2]
         following = quarters(day + timedelta(days=1))[0]
         previous = quarters(day - timedelta(days=1))[-1]
+        archive_day = quarters(day - timedelta(days=20))
         prices = {ts: .20 for offset in range(1, 17) for ts in quarters(day - timedelta(days=offset))}
         prices.update({first: .4, late: .6, following: .5})
         seen = dict.fromkeys(prices, origin - 1)
         seen.update({first: origin, late: origin + 1, following: origin + 2, previous: origin + 1})
         predicted = [dict(ts=first, p50=9), dict(ts=late, p50=.4), dict(ts=following, p50=.4)]
+        archive = {archive_day[0]: (.13, origin), archive_day[1]: (.15, origin + 1),
+                   previous: (.16, origin + 1), following: (.68, origin - 1)}
         with patch('train.fit', return_value={}) as fit_trial, \
                 patch('train.forecast', side_effect=(predicted, [])) as forecast_trial:
-            error = train.backtest(None, prices, [], seen, [day, day + timedelta(days=1)])
+            error = train.backtest(None, prices, [], seen, [day, day + timedelta(days=1)], archive=archive)
         self.assertAlmostEqual(error, .15)
-        self.assertNotIn(previous, fit_trial.call_args_list[0].args[0])
+        first_training = fit_trial.call_args_list[0].args[0]
+        self.assertEqual(first_training[archive_day[0]], .13)
+        self.assertNotIn(archive_day[1], first_training)
+        self.assertNotIn(previous, first_training)
+        self.assertNotIn(following, first_training)
         call = forecast_trial.call_args_list[0]
         self.assertEqual(local(call.args[3]).strftime('%H:%M:%S'), '15:30:59')
         self.assertEqual(call.kwargs['known'], {first: .4})

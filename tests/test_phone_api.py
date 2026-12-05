@@ -45,6 +45,8 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(data['battery']['observed_at'], phone_api.iso_utc(measured))
         self.assertTrue(data['battery']['stale'])
         self.assertIsNone(data['plan']['target_soc'])
+        for field in ('start_at', 'end_at', 'duration_minutes', 'price_status'):
+            self.assertIsNone(data['plan'][field])
         self.assertIsNone(data['forecast']['summary'])
         plan.assert_not_called()
 
@@ -54,7 +56,7 @@ class PhoneApiTests(unittest.TestCase):
         session = {'start': stamp(self.at + timedelta(hours=9)),
                    'end': stamp(self.at + timedelta(hours=12)),
                    'target_soc': 80, 'grid_kwh': 25, 'cost': 5}
-        rows = [{'ts': stamp(self.at)}]
+        rows = [{'ts': ts, 'source': 'published'} for ts in range(session['start'], session['end'], 900)]
         planned = {'status': 'ok', 'sessions': [session], 'reason': 'Charge ahead: two expensive days.'}
         with patch('phone_api.latest', return_value={'issued': issued.isoformat()}), \
                 patch('phone_api.advice_rows', return_value=rows), \
@@ -70,12 +72,29 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(data['plan']['target_soc'], 80)
         self.assertEqual(data['battery']['expires_at'], phone_api.iso_utc(self.at + timedelta(hours=11)))
         self.assertEqual(data['plan']['valid_until'], data['battery']['expires_at'])
+        self.assertEqual(data['plan']['start_at'], phone_api.iso_utc(self.at + timedelta(hours=9)))
+        self.assertEqual(data['plan']['end_at'], phone_api.iso_utc(self.at + timedelta(hours=12)))
+        self.assertEqual(data['plan']['duration_minutes'], 180)
+        self.assertEqual(data['plan']['price_status'], 'published')
         self.assertIn('03:00–06:00', data['plan']['window'])
         self.assertIn('€5.00', data['plan']['summary'])
         self.assertEqual(data['forecast'], {'issued_at': phone_api.iso_utc(issued),
                                            'summary': 'Outlook\n€0.200/kWh'})
         plan.assert_called_once()
         vehicle.assert_not_called()
+
+    def test_charge_window_elapsed_minutes_across_clock_change_with_an_estimate(self):
+        # 02:45 CEST to 02:15 CET spans two quarters across the autumn clock change.
+        start = datetime(2026, 10, 25, 0, 45, tzinfo=UTC)
+        end = start + timedelta(minutes=30)
+        session = {'start': stamp(start), 'end': stamp(end), 'target_soc': 45, 'grid_kwh': 5, 'cost': 1}
+        rows = [{'ts': stamp(start), 'source': 'published'},
+                {'ts': stamp(start + timedelta(minutes=15)), 'source': 'estimate'}]
+        reading = {'stale': False, 'expires': stamp(end)}
+        with patch('phone_api.calculate_plan', return_value={'status': 'ok', 'sessions': [session], 'reason': ''}):
+            plan = phone_api.charging_forecast(rows, start, reading, end)
+        self.assertEqual((plan['start_at'], plan['end_at'], plan['duration_minutes'], plan['price_status']),
+                         ('2026-10-25T00:45:00Z', '2026-10-25T01:15:00Z', 30, 'estimate'))
 
     def test_refresh_failure_retains_the_reading_and_limits_retries(self):
         self.seed_reading()
@@ -181,6 +200,67 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(len(spring_history), 30)
         self.assertEqual((spring_history[-1]['date'], spring_history[-1]['expected']), (spring.isoformat(), 92))
 
+    def test_accuracy_pairs_exact_leads_and_preserves_autumn_quarters(self):
+        delivery = date(2026, 10, 25)
+        at = midnight(delivery + timedelta(days=1)) + timedelta(hours=8)
+        times = quarters(delivery)
+        yesterday_run = stamp(midnight(delivery - timedelta(days=1)) + timedelta(hours=16))
+        earlier_run = stamp(midnight(delivery - timedelta(days=2)) + timedelta(hours=16))
+        with db() as c:
+            c.executemany('INSERT INTO prices VALUES(?,?,?)',
+                          [(ts, -.10 if index == 0 else .30, yesterday_run) for index, ts in enumerate(times)])
+            c.executemany('INSERT INTO forecasts VALUES(?,?,?,?,?,?)', [
+                *((yesterday_run, ts, .30, .40, .50, 'baseline') for ts in times),
+                *((yesterday_run, ts, .30, .30, .30, 'published') for ts in times),
+                *((earlier_run, ts, .30, .40, .50, 'estimate') for ts in times),
+                *((earlier_run + 3600, ts, .10, .20, .30, 'estimate') for ts in times),
+                *((yesterday_run, ts, .40, .50, .60, 'estimate') for ts in times),
+                (yesterday_run + 3600, times[1], .60, .70, .80, 'model'),
+            ])
+
+        blind = phone_api.price_data('/v1/accuracy', 'days=1&lead=1', at)
+        self.assertEqual(blind['lead'], 1)
+        self.assertEqual([r['date'] for r in blind['days']], [delivery.isoformat()])
+        self.assertAlmostEqual(blind['days'][0]['mae'], .104)
+        self.assertEqual(blind['days'][0]['quarters'][0],
+                         {'ts': times[0], 'actual': -.10, 'p50': .40, 'p10': .30, 'p90': .50})
+
+        advice = phone_api.price_data('/v1/accuracy', 'days=14&lead=2', at)
+        self.assertEqual((advice['lead'], advice['unit'], advice['timezone']), (2, 'EUR/kWh all-in', 'Europe/Amsterdam'))
+        self.assertEqual([r['date'] for r in advice['days']], [delivery.isoformat()])
+        self.assertAlmostEqual(advice['days'][0]['mae'], .102)
+        self.assertEqual([r['ts'] for r in advice['days'][0]['quarters']], times)
+        self.assertEqual(len(times), 100)
+        self.assertTrue(all(r['p50'] == .20 for r in advice['days'][0]['quarters']))
+        self.assertEqual(phone_api.price_data('/v1/accuracy', 'days=14&lead=3', at)['days'], [])
+
+    def test_accuracy_requires_complete_actuals_and_latest_estimate_run(self):
+        spring = date(2026, 3, 29)
+        at = midnight(spring + timedelta(days=2)) + timedelta(hours=8)
+        with db() as c:
+            for gap in range(-2, 2):
+                day = spring + timedelta(days=gap)
+                times = quarters(day)
+                issue = stamp(midnight(day - timedelta(days=2)) + timedelta(hours=16))
+                actual = times[:-1] if gap == -2 else times
+                estimates = times[1:] if gap == -1 else times
+                c.executemany('INSERT INTO prices VALUES(?,?,?)', [(ts, .30, issue) for ts in actual])
+                c.executemany('INSERT INTO forecasts VALUES(?,?,?,?,?,?)',
+                              [(issue, ts, .20, .29, .40, 'estimate') for ts in estimates])
+                if gap == -2:
+                    c.execute('INSERT INTO training_price_archive VALUES(?,?,?,?)',
+                              (times[-1], .30, issue, 'reconstructed'))
+                if gap == 1:
+                    # The latest same-issue-day run three hours later did not estimate this delivery day.
+                    c.execute('INSERT INTO forecasts VALUES(?,?,?,?,?,?)',
+                              (issue + 3 * 3600, times[0], .30, .30, .30, 'published'))
+
+        accuracy = phone_api.price_data('/v1/accuracy', '', at)
+        self.assertEqual([day['date'] for day in accuracy['days']], [spring.isoformat()])
+        self.assertEqual(len(accuracy['days'][0]['quarters']), 92)
+        self.assertAlmostEqual(accuracy['days'][0]['mae'], .01)
+        self.assertEqual(phone_api.price_data('/v1/accuracy', 'days=1&lead=2', at)['days'], [])
+
     def test_loopback_endpoints_require_bearer_and_validate_device_token(self):
         token = secrets.token_urlsafe(32)
         with self.assertRaises(ValueError):
@@ -203,6 +283,7 @@ class PhoneApiTests(unittest.TestCase):
                 self.assertEqual(request('GET', '/v1/status', headers={'Authorization': 'Bearer wrong'})[0], 401)
                 self.assertEqual(request('GET', '/v1/prices?date=2026-12-05')[0], 401)
                 self.assertEqual(request('GET', '/v1/history?days=7')[0], 401)
+                self.assertEqual(request('GET', '/v1/accuracy?days=14&lead=2')[0], 401)
                 auth = {'Authorization': f'Bearer {token}'}
                 with patch('phone_api.now', return_value=self.at):
                     result, cache, prices = request('GET', '/v1/prices?date=2026-12-05', headers=auth)
@@ -212,6 +293,12 @@ class PhoneApiTests(unittest.TestCase):
                     self.assertEqual(request('GET', '/v1/history?days=365', headers=auth)[0], 400)
                     self.assertEqual(request('GET', '/v1/prices?token=bogus', headers=auth)[0], 400)
                     self.assertEqual(request('POST', '/v1/prices', headers=auth)[0], 400)
+                    result, cache, accuracy = request('GET', '/v1/accuracy?days=14&lead=2', headers=auth)
+                    self.assertEqual((result, cache, accuracy), (200, 'no-store', {
+                        'days': [], 'lead': 2, 'unit': 'EUR/kWh all-in', 'timezone': 'Europe/Amsterdam'}))
+                    for query in ('days=15', 'days=0', 'lead=0', 'lead=8', 'lead=2&lead=3', 'source=published'):
+                        self.assertEqual(request('GET', f'/v1/accuracy?{query}', headers=auth)[0], 400)
+                    self.assertEqual(request('POST', '/v1/accuracy', headers=auth)[0], 400)
                 with patch('phone_api.latest', return_value=None), \
                         patch('phone_api.vehicle') as vehicle:
                     result, cache, data = request('GET', '/v1/status', headers=auth)

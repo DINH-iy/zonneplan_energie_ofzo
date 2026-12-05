@@ -51,7 +51,7 @@ sudo systemctl enable --now electricity-forecast.service
 sudo systemctl status electricity-forecast.service
 ```
 
-The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. Missed past prices cannot be recovered from this today/tomorrow-only API. The seven-day forecast is generated daily, beginning tomorrow in Amsterdam time. The daily message focuses on tomorrow, and the Sunday message shows the full outlook.
+The app runs on boot, restarts after a crash, catches routine job/network errors and retries incomplete fetches hourly after 15:30. A fresh install also fetches immediately. A startup before 15:30 still runs the scheduled job later. If the Pi was off at 15:30, it runs when restarted that day. The seven-day forecast is generated daily, beginning tomorrow in Amsterdam time. The daily message focuses on tomorrow, and the Sunday message shows the full outlook.
 
 Preview the weekly message on the Pi at any time:
 
@@ -172,9 +172,22 @@ Entity names vary. The app reads state via the [Home Assistant REST API](https:/
 5. Predict seven full local days beginning tomorrow. The model uses calendar data, same-quarter price lags, Almere weather and, when the regional model wins validation, the three regional weather features below. Multi-day lag features recurse through earlier predicted days. Missing features use the model's native missing-value handling.
 6. Publish advice with actual published prices taking precedence. The independent blind model series is retained for honest scoring.
 
-**Cold start:** the permitted price API has no history/backfill. The app initially uses same-quarter historical lags with broad heuristic bands; it cannot learn weather effects immediately. No historical prices are fabricated or obtained elsewhere. Without any prices, no usable forecast is issued.
+**Cold start.** The app initially uses same-quarter historical lags. The rough range applies a margin based on observed price spread and grows further into the week. Without any prices, no usable forecast is issued.
 
-After roughly **28 complete collected price days**, the app can evaluate a candidate against its incumbent on **14 rolling-origin validation days**. Each fold replays the previous day's 15:30 Amsterdam run using weather snapshots and quotes available by that minute. It uses published rates as inputs for later forecast days, scores the unpublished quarters, and weights each available lead equally. Only p50 is trained during comparison. Both models are refitted at each origin. Lower mean absolute error wins and ties keep the incumbent. This replay tracks quote availability using first-seen timestamps. A quote revised in place can differ from its original value, so the reports based on stored live forecasts provide a separate check.
+With roughly **28 complete collected price days**, the app can evaluate a candidate against its incumbent on **14 rolling-origin validation days**. A historical import can supply the earlier training history. Each fold replays the previous day's 15:30 Amsterdam run using weather snapshots and quotes available by that minute. It uses published rates as inputs for later forecast days, scores the unpublished quarters, and weights each available lead equally. Only p50 is trained during comparison. Both models are refitted at each origin. Lower mean absolute error wins and ties keep the incumbent. This replay tracks quote availability using first-seen timestamps. A quote revised in place can differ from its original value, so the reports based on stored live forecasts provide a separate check.
+
+### Optional 2026 training history
+
+Zonneplan billed all customers by the quarter-hour from 1 August 2026. A one-time import can reconstruct those tariffs using [Enfy's confirmed market-price archive](https://enfy.nl/api) and [Zonneplan's 2026 tariff components](https://www.zonneplan.nl/blog/dit-verandert-er-aan-je-energierekening-in-2026). The import verifies the formula against a complete live EpexPrijzen day, checks timestamps including the autumn clock change, and records the source and actual import time. The daily job follows its usual EpexPrijzen feed. Accuracy and published price views use collected live quotes.
+
+On the Pi, preview an inclusive historical range first. Add `--apply` to save the reconstructed prices for training. Use dates from 1 August through 31 December 2026, ending before today.
+
+```bash
+sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
+  /opt/electricity-forecast/price_archive.py --start 2026-08-01 --end 2026-11-30
+```
+
+Archived prices are available to forecast runs after the import. The validation still needs 14 days of actual delivery prices and uses the archive only on folds issued after its arrival. Saved forecast accuracy and the regional weather test still depend on collected forecasts.
 
 ### Regional price inputs
 

@@ -25,6 +25,23 @@ def load_history(cutoff):
     return {r['ts']: r['price'] for r in rows}, [dict(r) for r in weather]
 
 
+def load_price_archive(cutoff):
+    """Reconstructed tariffs are private model inputs with a real import time."""
+    with db() as c:
+        rows = c.execute('SELECT ts,price,imported FROM training_price_archive WHERE imported<=?',
+                         (cutoff,)).fetchall()
+    return {row['ts']: (row['price'], row['imported']) for row in rows}
+
+
+def training_prices(published, archive, cutoff, delivery_start):
+    # Live quotes win a duplicate. Compare the import time, not the delivery date,
+    # when deciding whether a historical replay could have used the archive.
+    history = {ts: price for ts, (price, imported) in archive.items()
+               if ts < delivery_start and imported <= cutoff}
+    history.update(published)
+    return history
+
+
 def load_market_weather(cutoff, earliest=0):
     with db() as c:
         rows = c.execute('SELECT * FROM market_weather WHERE issued<=? AND ts>=? ORDER BY issued',

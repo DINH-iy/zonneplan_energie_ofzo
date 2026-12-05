@@ -11,7 +11,8 @@
     <string name="plan_heading">Next charge</string>
     <string name="connect_pi_short">Connect your Pi in Settings.</string>
     <string name="refresh_plan_short">Plan expired. Refresh.</string>
-    <string name="charge_ahead_short">Charge ahead</string>
+    <string name="charge_duration_spoken">Charging duration %1$s</string>
+    <string name="charge_target_spoken">Target battery level %1$s</string>
     <string name="channel_name">Electricity forecasts and alerts</string>
     <string name="prices">Prices</string>
     <string name="trends">Trends</string>
@@ -27,5 +28,4 @@
     <string name="ninety_days">90 days</string>
     <string name="chart_published">Published</string>
     <string name="chart_estimated">Estimated</string>
-    <string name="forecast_day_window">Cheapest window · %1$s</string>
 </resources>

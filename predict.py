@@ -4,7 +4,7 @@ import os
 from datetime import timedelta
 
 from common import DATA, TZ, db, midnight, now, stamp
-from model import forecast, load_history, load_market_weather
+from model import forecast, load_history, load_market_weather, load_price_archive, training_prices
 from train import load_model
 
 
@@ -14,12 +14,13 @@ def predict(bundle=None, at=None):
     bundle = bundle or load_model()
     prices, weather = load_history(issued)
     day = at.astimezone(TZ).date() + timedelta(days=1)
+    history = training_prices(prices, load_price_archive(issued), issued, stamp(midnight(day)))
     market_rows = (load_market_weather(issued, earliest=stamp(midnight(day)))
                    if bundle.get('market_weather') else ())
     # Model-only output excludes tomorrow's published prices and is honest to score.
-    blind = forecast(bundle, prices, weather, issued, day, market_rows=market_rows)
+    blind = forecast(bundle, history, weather, issued, day, market_rows=market_rows)
     # Advice may use published prices as lags, improving subsequent-day estimates.
-    advised = forecast(bundle, prices, weather, issued, day, known=prices, market_rows=market_rows)
+    advised = forecast(bundle, history, weather, issued, day, known=prices, market_rows=market_rows)
     for row in advised:
         if row['ts'] in prices:
             row.update(p10=prices[row['ts']], p50=prices[row['ts']],

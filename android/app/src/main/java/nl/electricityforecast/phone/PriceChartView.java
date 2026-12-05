@@ -21,8 +21,10 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TreeMap;
 
 /** Price columns on a real-time axis, or on an Amsterdam calendar-day axis for history. */
@@ -34,6 +36,8 @@ public final class PriceChartView extends View {
     private static final DateTimeFormatter DETAIL_TIME = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH);
     private static final int PUBLISHED = 0xffff9254;
     private static final int ESTIMATED = 0xffbcada2;
+    private static final int COMPARISON_BAND = 0x40bcada2;
+    private static final int COMPARISON_BAR = 0xc0ff9254;
     private static final int TEXT = 0xffc5b7ab;
     private static final int GRID = 0xff39312d;
     private static final int BASELINE = 0xff8c776a;
@@ -69,6 +73,7 @@ public final class PriceChartView extends View {
     private final List<Tick> timeTicks = new ArrayList<>();
     private final List<Tick> priceTicks = new ArrayList<>();
     private List<Sample> samples = Collections.emptyList();
+    private final Map<Long, Sample> comparison = new HashMap<>();
     private SelectionListener selectionListener;
     private LocalDate firstDay;
     private boolean daily;
@@ -122,6 +127,18 @@ public final class PriceChartView extends View {
 
     public void setData(List<Sample> prices, boolean daily, Long windowStartEpochSeconds,
                         Long windowEndEpochSeconds) {
+        comparison.clear();
+        updateData(prices, daily, windowStartEpochSeconds, windowEndEpochSeconds);
+    }
+
+    void setComparisonData(List<Sample> actual, List<Sample> forecast) {
+        comparison.clear();
+        for (Sample sample : forecast) comparison.put(sample.epochSeconds, sample);
+        updateData(actual, false, null, null);
+    }
+
+    private void updateData(List<Sample> prices, boolean daily, Long windowStartEpochSeconds,
+                            Long windowEndEpochSeconds) {
         Sample previous = selected >= 0 && this.daily == daily ? samples.get(selected) : null;
         this.daily = daily;
         windowStart = windowStartEpochSeconds;
@@ -175,6 +192,15 @@ public final class PriceChartView extends View {
             if (showRange(sample)) {
                 low = Math.min(low, sample.low);
                 high = Math.max(high, sample.high);
+            }
+        }
+        for (Sample forecast : comparison.values()) {
+            if (!Double.isFinite(forecast.price)) continue;
+            low = Math.min(low, forecast.price);
+            high = Math.max(high, forecast.price);
+            if (showRange(forecast)) {
+                low = Math.min(low, forecast.low);
+                high = Math.max(high, forecast.high);
             }
         }
         if (high == low) high += 0.05;
@@ -265,6 +291,7 @@ public final class PriceChartView extends View {
         }
         float slot = (float) (plot.width() * (daily ? 1 : 900) / (axisEnd - axisStart));
         float halfBar = Math.min(dp(17), slot * (daily ? 0.34f : 0.4f));
+        if (!comparison.isEmpty()) drawComparisonBand(canvas, slot);
         for (int i = 0; i < samples.size(); i++) {
             Sample sample = samples.get(i);
             float at = x(coordinate(sample));
@@ -273,7 +300,7 @@ public final class PriceChartView extends View {
                 continue;
             }
             float end = y(sample.price);
-            int color = sample.published ? PUBLISHED : ESTIMATED;
+            int color = !comparison.isEmpty() ? COMPARISON_BAR : sample.published ? PUBLISHED : ESTIMATED;
             paint.setColor(i == selected ? SELECTED : color);
             if (Math.abs(end - zero) < dp(1)) {
                 canvas.drawRect(at - halfBar, zero - dp(0.5f), at + halfBar, zero + dp(0.5f), paint);
@@ -281,13 +308,46 @@ public final class PriceChartView extends View {
                 canvas.drawRect(at - halfBar, Math.min(end, zero), at + halfBar, Math.max(end, zero), paint);
             }
         }
+        if (!comparison.isEmpty()) drawComparisonLine(canvas);
         if (selected >= 0) drawSelection(canvas, samples.get(selected));
         canvas.restore();
+    }
+
+    private void drawComparisonBand(Canvas canvas, float slot) {
+        paint.setColor(COMPARISON_BAND);
+        for (Sample actual : samples) {
+            Sample forecast = comparison.get(actual.epochSeconds);
+            if (forecast == null || !showRange(forecast)) continue;
+            float center = x(coordinate(forecast));
+            canvas.drawRect(center - slot * 0.5f, y(forecast.high),
+                    center + slot * 0.5f, y(forecast.low), paint);
+        }
+    }
+
+    private void drawComparisonLine(Canvas canvas) {
+        Sample previous = null;
+        for (Sample actual : samples) {
+            Sample forecast = comparison.get(actual.epochSeconds);
+            if (forecast == null || !Double.isFinite(forecast.price)) {
+                previous = null;
+                continue;
+            }
+            if (previous != null && previous.epochSeconds + 900 == forecast.epochSeconds) {
+                line(canvas, x(coordinate(previous)), y(previous.price),
+                        x(coordinate(forecast)), y(forecast.price), ESTIMATED, dp(1.7f));
+            }
+            previous = forecast;
+        }
     }
 
     private void drawSelection(Canvas canvas, Sample sample) {
         float at = x(coordinate(sample));
         line(canvas, at, plot.top, at, plot.bottom, 0x70f7ede5, dp(1));
+        Sample forecast = comparison.get(sample.epochSeconds);
+        if (forecast != null && Double.isFinite(forecast.price)) {
+            paint.setColor(ESTIMATED);
+            canvas.drawCircle(at, y(forecast.price), dp(3), paint);
+        }
         if (!Double.isFinite(sample.price)) return;
         if (showRange(sample)) {
             float from = y(sample.low);
@@ -416,6 +476,13 @@ public final class PriceChartView extends View {
             date = date.isEmpty() ? range : date + " · " + range;
         }
         if (!Double.isFinite(sample.price)) return date + "\nNo price data.";
+        Sample forecast = comparison.get(start);
+        if (forecast != null && Double.isFinite(forecast.price)) {
+            String text = date + "\n" + priceText(sample.price) + " · Actual"
+                    + "\n" + priceText(forecast.price) + " · Original estimate";
+            if (showRange(forecast)) text += "\n" + priceRangeText(forecast.low, forecast.high) + " · Estimated range";
+            return text;
+        }
         if (!daily && showRange(sample)) {
             return date + "\n" + priceRangeText(sample.low, sample.high) + " · Estimated range"
                     + "\n" + priceText(sample.price) + " · Typical";

@@ -8,21 +8,23 @@ from datetime import timedelta
 from statistics import mean
 
 from common import DATA, TZ, day_ahead_cutoff, db, get_state, local, midnight, now, quarters, set_state, stamp
-from model import (fit, forecast, load_history, load_market_weather, market_weather_map,
-                   weather_by_day)
+from model import (fit, forecast, load_history, load_market_weather, load_price_archive,
+                   market_weather_map, training_prices, weather_by_day)
 
 log = logging.getLogger(__name__)
 MODEL_PATH = DATA / 'model.pkl'
 
 
-def backtest(params, prices, weather, seen, days, *, market_rows=()):
+def backtest(params, prices, weather, seen, days, *, market_rows=(), archive=None):
     errors = defaultdict(list)
+    archive = archive or {}
     end = stamp(midnight(days[-1] + timedelta(days=1)))
     for day in days:
         origin = day_ahead_cutoff(day)
         delivery_start = stamp(midnight(day))
         # Training targets stop before delivery, and must have been collected by issue time.
         prefix = {ts: p for ts, p in prices.items() if ts < delivery_start and seen[ts] <= origin}
+        prefix = training_prices(prefix, archive, origin, delivery_start)
         if len(prefix) < 14 * 96:
             continue
         bundle = fit(prefix, weather, delivery_start, params, quantiles=(0.5,), market_rows=market_rows)
@@ -61,6 +63,7 @@ def train(at=None):
     at = at or now()
     issued = stamp(at)
     prices, weather = load_history(issued)
+    archive = load_price_archive(issued)
     market_rows = load_market_weather(issued)
     with db() as c:
         seen = {r['ts']: r['first_seen'] for r in c.execute('SELECT ts,first_seen FROM prices')}
@@ -72,7 +75,9 @@ def train(at=None):
                  'l2_regularization': 1.0}
     first_cutoff = day_ahead_cutoff(days[0])
     first_delivery = stamp(midnight(days[0]))
-    enough = sum(ts < first_delivery and seen[ts] <= first_cutoff for ts in prices) >= 14 * 96
+    available = {ts: price for ts, price in prices.items()
+                 if ts < first_delivery and seen[ts] <= first_cutoff}
+    enough = len(training_prices(available, archive, first_cutoff, first_delivery)) >= 14 * 96
     complete = all(set(quarters(d)).issubset(prices) for d in days)
     market_ready = enough and complete and market_weather_ready(market_rows, prices, seen, days)
     incumbent_uses_market = bool(champion and champion.get('market_weather'))
@@ -85,8 +90,8 @@ def train(at=None):
     selected = 'warming up: history baseline'
     compare = enough and complete and (market_ready or not incumbent_uses_market)
     if compare:
-        old_error = backtest(champion, prices, weather, seen, days, market_rows=market_rows)
-        new_error = backtest(candidate, prices, weather, seen, days, market_rows=market_rows)
+        old_error = backtest(champion, prices, weather, seen, days, market_rows=market_rows, archive=archive)
+        new_error = backtest(candidate, prices, weather, seen, days, market_rows=market_rows, archive=archive)
         if new_error is not None and old_error is not None and new_error < old_error:
             champion = candidate
             set_state('champion_params', champion)
@@ -101,13 +106,15 @@ def train(at=None):
     # Keep tomorrow OUT of training so tomorrow's stored blind forecast is honest.
     # All published prices are saved; tomorrow becomes training data next day.
     cutoff = stamp(midnight(today + timedelta(days=1)))
-    bundle = fit(prices, weather, cutoff, champion, market_rows=market_rows)
+    history = training_prices(prices, archive, issued, cutoff)
+    bundle = fit(history, weather, cutoff, champion, market_rows=market_rows)
     bundle.update(issued=issued, selection=selected)
     temp = MODEL_PATH.with_suffix('.tmp')
     with temp.open('wb') as f:
         pickle.dump(bundle, f, protocol=pickle.HIGHEST_PROTOCOL)
     os.replace(temp, MODEL_PATH)
-    log.info('Training: %s (%s price quarters); regional weather: %s', selected, len(prices),
+    log.info('Training: %s (%s published, %s reconstructed quarters); regional weather: %s',
+             selected, len(prices), len(history) - len(prices),
              'in use' if bundle['market_weather'] else 'candidate available' if market_ready
              else 'collecting validation history')
     return bundle

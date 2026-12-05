@@ -77,6 +77,7 @@ public final class ForecastOverview extends LinearLayout {
         TextView date = row.findViewById(R.id.forecast_window_date);
         TextView clock = row.findViewById(R.id.forecast_window_clock);
         TextView price = row.findViewById(R.id.forecast_window_price);
+        TextView band = row.findViewById(R.id.forecast_window_band);
         ImageView source = row.findViewById(R.id.forecast_window_source);
         date.setText(DATE.format(day.date));
         String spokenDate = SPOKEN_DATE.format(day.date);
@@ -94,12 +95,19 @@ public final class ForecastOverview extends LinearLayout {
         source.setImageResource(window.published ? R.drawable.forecast_window_published
                 : R.drawable.forecast_window_estimated);
         boolean hasRange = !window.published && window.low != null && window.high != null;
-        String value = hasRange ? context.getString(R.string.forecast_window_price_range,
-                money(window.low), money(window.high)) : money(window.mean);
+        String value = money(window.mean);
         price.setText(value);
-        int description = window.published ? R.string.forecast_window_published_description
-                : hasRange ? R.string.forecast_window_range_description : R.string.forecast_window_estimated_description;
-        row.setContentDescription(context.getString(description, spokenDate, timeLabel, value));
+        if (hasRange) {
+            String range = context.getString(R.string.forecast_window_price_range, money(window.low), money(window.high));
+            band.setText(range);
+            band.setVisibility(VISIBLE);
+            row.setContentDescription(context.getString(R.string.forecast_window_range_description,
+                    spokenDate, timeLabel, value, range));
+        } else {
+            int description = window.published ? R.string.forecast_window_published_description
+                    : R.string.forecast_window_estimated_description;
+            row.setContentDescription(context.getString(description, spokenDate, timeLabel, value));
+        }
     }
 
     private static String money(double price) {

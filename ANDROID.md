@@ -37,6 +37,8 @@ Install the project's APK on your phone. To build an APK from source, open the `
 
 In the app's settings, enter the HTTPS address of the Cloudflare hostname, the value of `PHONE_API_TOKEN` and the two Cloudflare service token values. Save and tap **Refresh** once, then test on mobile data. To place the widget, long-press a blank part of your Android home screen, choose **Widgets**, and select **Electricity Forecast**.
 
+**Next charge** shows the first planned session, its elapsed time and target battery level. The time accounts for your driving schedule and how long the battery needs to charge. **Prices → 7 days** shows the cheapest market window per day at the configured length. **Accuracy** overlays the original forecast and published quarter-hour prices for complete days. Choose how many days ahead the guess was made and which delivery day to inspect.
+
 ## 4. Turn on push notifications
 
 1. In the [Firebase Console](https://console.firebase.google.com/), create a project on the free Spark plan. Register the Android package `nl.electricityforecast.phone` and download `google-services.json`. Copy it to your phone's Downloads folder. [Android registration](https://firebase.google.com/docs/android/setup)

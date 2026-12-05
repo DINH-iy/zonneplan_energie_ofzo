@@ -12,9 +12,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class Snapshot {
+    private static final ZoneId AMSTERDAM = ZoneId.of("Europe/Amsterdam");
     private static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter
             .ofPattern("EEE d MMM, HH:mm z", Locale.ENGLISH)
-            .withZone(ZoneId.of("Europe/Amsterdam"));
+            .withZone(AMSTERDAM);
+    private static final DateTimeFormatter CHARGE_TIME = DateTimeFormatter
+            .ofPattern("EEE HH:mm", Locale.ENGLISH).withZone(AMSTERDAM);
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter
+            .ofPattern("HH:mm", Locale.ENGLISH).withZone(AMSTERDAM);
 
     final JSONObject json;
     final Instant updatedAt;
@@ -29,6 +34,10 @@ final class Snapshot {
     final boolean stale;
     final boolean refreshing;
     final String window;
+    final Instant chargeStarts;
+    final Instant chargeEnds;
+    final int chargeMinutes;
+    final String chargePriceStatus;
     final Double targetSoc;
     final String plan;
     final String forecast;
@@ -52,6 +61,10 @@ final class Snapshot {
         stale = battery.optBoolean("stale", true);
         refreshing = json.optBoolean("refreshing");
         window = nullableText(planJson, "window");
+        chargeStarts = instant(planJson, "start_at");
+        chargeEnds = instant(planJson, "end_at");
+        chargeMinutes = planJson.optInt("duration_minutes", 0);
+        chargePriceStatus = nullableText(planJson, "price_status");
         double target = planJson.optDouble("target_soc", Double.NaN);
         targetSoc = Double.isFinite(target) && target >= 0 && target <= 100 ? target : null;
         plan = nullableText(planJson, "summary");
@@ -82,6 +95,27 @@ final class Snapshot {
     String chargeWindow(Instant now) {
         if (window == null || recommendationExpired(now)) return "";
         return targetSoc == null ? window : window + String.format(Locale.ENGLISH, " · target %.0f%%", targetSoc);
+    }
+
+    String chargeHeadline(Instant now) {
+        if (recommendationExpired(now)) return "";
+        if (chargeStarts == null || chargeEnds == null) return chargeWindow(now);
+        var start = chargeStarts.atZone(AMSTERDAM);
+        var end = chargeEnds.atZone(AMSTERDAM);
+        if (!start.getOffset().equals(end.getOffset())) {
+            return formatTime(chargeStarts) + " – " + formatTime(chargeEnds);
+        }
+        String endLabel = start.toLocalDate().equals(end.toLocalDate())
+                ? CLOCK.format(chargeEnds) : CHARGE_TIME.format(chargeEnds);
+        return CHARGE_TIME.format(chargeStarts) + "–" + endLabel;
+    }
+
+    String chargeDurationText() {
+        if (chargeMinutes <= 0) return "";
+        int hours = chargeMinutes / 60;
+        int minutes = chargeMinutes % 60;
+        return hours == 0 ? minutes + " min" : minutes == 0
+                ? hours + " h" : hours + " h " + minutes + " min";
     }
 
     String batteryDetail(Instant now) {

@@ -17,31 +17,52 @@
 
             <LinearLayout style="@style/ForecastSection" android:layout_width="match_parent"
                 android:layout_height="wrap_content">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium" android:text="@string/plan_heading"
+                    android:textColor="@color/forecast_orange" android:textSize="13sp"
+                    android:drawableStart="@drawable/charge_icon_zap" android:drawablePadding="4dp"
+                    android:accessibilityHeading="true" />
+                <TextView android:id="@+id/charge_window" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_marginTop="5dp"
+                    android:fontFamily="sans-serif-medium" android:textColor="@color/forecast_text"
+                    android:textSize="22sp" />
+                <TextView android:id="@+id/plan" style="@style/ForecastBody"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+                <LinearLayout android:id="@+id/charge_facts" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_marginTop="5dp"
+                    android:orientation="horizontal" android:gravity="center_vertical" android:visibility="gone">
+                    <TextView android:id="@+id/charge_duration" style="@style/ForecastMeta"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:layout_marginEnd="14dp" android:drawablePadding="5dp"
+                        android:drawableStart="@drawable/charge_icon_clock" />
+                    <TextView android:id="@+id/charge_target" style="@style/ForecastMeta"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:layout_marginEnd="14dp" android:drawablePadding="5dp"
+                        android:drawableStart="@drawable/charge_icon_target" />
+                    <TextView android:id="@+id/charge_estimate_label" style="@style/ForecastMeta"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:drawableStart="@drawable/charge_icon_estimate" android:drawablePadding="5dp"
+                        android:text="@string/chart_estimated" />
+                </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp"
+                    android:layout_marginTop="14dp" android:layout_marginBottom="10dp"
+                    android:importantForAccessibility="no" android:background="@color/forecast_stroke" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:orientation="horizontal" android:baselineAligned="false">
+                    android:orientation="horizontal" android:gravity="center_vertical" android:baselineAligned="false">
+                    <TextView android:id="@+id/soc" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:layout_marginEnd="12dp"
+                        android:fontFamily="sans-serif-medium" android:textColor="@color/forecast_orange"
+                        android:textSize="30sp" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                        android:layout_weight="1" android:orientation="vertical" android:layout_marginEnd="12dp">
+                        android:layout_weight="1" android:orientation="vertical">
                         <TextView style="@style/ForecastMeta" android:layout_width="match_parent"
                             android:layout_height="wrap_content" android:text="@string/battery_heading" />
-                        <TextView android:id="@+id/soc" android:layout_width="match_parent"
-                            android:layout_height="wrap_content" android:fontFamily="sans-serif-medium"
-                            android:letterSpacing="-0.045" android:textColor="@color/forecast_orange" android:textSize="40sp" />
                         <TextView android:id="@+id/observed" style="@style/ForecastMeta"
                             android:layout_width="match_parent" android:layout_height="wrap_content" />
                         <TextView android:id="@+id/battery_details" style="@style/ForecastMeta"
                             android:layout_width="match_parent" android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp" />
-                    </LinearLayout>
-                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                        android:layout_weight="1.3" android:orientation="vertical">
-                        <TextView style="@style/ForecastMeta" android:layout_width="match_parent"
-                            android:layout_height="wrap_content" android:text="@string/plan_heading" />
-                        <TextView android:id="@+id/charge_window" style="@style/ForecastBody"
-                            android:layout_width="match_parent" android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp" android:textColor="@color/forecast_text"
-                            android:textStyle="bold" />
-                        <TextView android:id="@+id/plan" style="@style/ForecastBody" android:layout_width="match_parent"
-                            android:layout_height="wrap_content" android:layout_marginTop="6dp" />
+                            android:layout_marginTop="2dp" />
                     </LinearLayout>
                 </LinearLayout>
                 <TextView android:id="@+id/sync_status" style="@style/ForecastMeta"
@@ -58,9 +79,12 @@
                 <com.google.android.material.button.MaterialButton android:id="@+id/tab_trends"
                     style="@style/ForecastSegment" android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:text="@string/trends" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/tab_accuracy"
+                    style="@style/ForecastSegment" android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:text="@string/accuracy" />
             </com.google.android.material.button.MaterialButtonToggleGroup>
 
-            <LinearLayout style="@style/ForecastSection" android:layout_width="match_parent"
+            <LinearLayout android:id="@+id/market_panel" style="@style/ForecastSection" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:layout_marginTop="9dp">
                 <com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/period_tabs"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -132,6 +156,10 @@
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:accessibilityLiveRegion="polite" android:layout_marginTop="6dp" />
             </LinearLayout>
+
+            <nl.electricityforecast.phone.AccuracyPanel android:id="@+id/accuracy_panel"
+                style="@style/ForecastSection" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="9dp" android:visibility="gone" />
 
             <nl.electricityforecast.phone.ForecastOverview android:id="@+id/weekly_outlook"
                 android:layout_width="match_parent" android:layout_height="wrap_content"

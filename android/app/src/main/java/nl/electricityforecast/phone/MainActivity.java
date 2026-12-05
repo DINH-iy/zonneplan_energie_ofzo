@@ -54,19 +54,23 @@ public final class MainActivity extends AppCompatActivity {
     private Button enableNotifications;
     private PriceChartView chart;
     private ForecastOverview outlook;
+    private AccuracyPanel accuracy;
     private MaterialButtonToggleGroup viewTabs;
     private MaterialButtonToggleGroup periodTabs;
     private final Button[] periods = new Button[3];
     private final ExecutorService chartLoader = Executors.newSingleThreadExecutor();
-    private final Map<Integer, CachedSeries> seriesCache = new HashMap<>();
+    private final Map<Integer, Cached<MarketSeries>> seriesCache = new HashMap<>();
+    private final Map<Integer, Cached<AccuracySeries>> accuracyCache = new HashMap<>();
     private Future<?> chartRequest;
     private PhoneApi.Cancellation chartCancellation;
     private ConnectionSettings cachedSettings;
     private LocalDate cacheDate;
     private boolean started;
-    private boolean trends;
+    private int selectedTab = R.id.tab_prices;
     private int pricePeriod;
     private int trendPeriod = 1;
+    private int accuracyLead = 1;
+    private LocalDate accuracyDate;
     private int chartGeneration;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener =
             (preferences, key) -> render();
@@ -74,9 +78,12 @@ public final class MainActivity extends AppCompatActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) {
-            trends = state.getBoolean("trends");
+            selectedTab = state.getInt("selectedTab", R.id.tab_prices);
             pricePeriod = state.getInt("pricePeriod");
             trendPeriod = state.getInt("trendPeriod", 1);
+            accuracyLead = state.getInt("accuracyLead", 1);
+            String savedDate = state.getString("accuracyDate");
+            if (savedDate != null) accuracyDate = LocalDate.parse(savedDate);
         }
         setContentView(R.layout.activity_main);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -97,6 +104,7 @@ public final class MainActivity extends AppCompatActivity {
             if (item.getItemId() == R.id.action_refresh) {
                 SyncJob.request(this, SyncJob.REFRESH);
                 seriesCache.clear();
+                accuracyCache.clear();
                 loadChart(true);
                 return true;
             }
@@ -107,12 +115,15 @@ public final class MainActivity extends AppCompatActivity {
         chart = findViewById(R.id.price_chart);
         outlook = findViewById(R.id.weekly_outlook);
         outlook.setOnDaySelected(this::openForecastDay);
+        accuracy = findViewById(R.id.accuracy_panel);
+        accuracy.setOnChoice(this::selectAccuracyLead, this::selectAccuracyDate);
         viewTabs = findViewById(R.id.view_tabs);
         periodTabs = findViewById(R.id.period_tabs);
         chart.setOnSelectionChangedListener((sample, information) ->
                 optionalText(R.id.series_detail, sample == null ? "" : information));
-        findViewById(R.id.tab_prices).setOnClickListener(view -> switchTab(false));
-        findViewById(R.id.tab_trends).setOnClickListener(view -> switchTab(true));
+        findViewById(R.id.tab_prices).setOnClickListener(view -> switchTab(view.getId()));
+        findViewById(R.id.tab_trends).setOnClickListener(view -> switchTab(view.getId()));
+        findViewById(R.id.tab_accuracy).setOnClickListener(view -> switchTab(view.getId()));
         periods[0] = findViewById(R.id.period_primary);
         periods[1] = findViewById(R.id.period_secondary);
         periods[2] = findViewById(R.id.period_tertiary);
@@ -125,9 +136,11 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putBoolean("trends", trends);
+        state.putInt("selectedTab", selectedTab);
         state.putInt("pricePeriod", pricePeriod);
         state.putInt("trendPeriod", trendPeriod);
+        state.putInt("accuracyLead", accuracyLead);
+        if (accuracyDate != null) state.putString("accuracyDate", accuracyDate.toString());
     }
 
     @Override protected void onStart() {
@@ -156,14 +169,15 @@ public final class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    private void switchTab(boolean showTrends) {
-        if (trends == showTrends) return;
-        trends = showTrends;
+    private void switchTab(int tab) {
+        if (selectedTab == tab) return;
+        selectedTab = tab;
         renderTabs();
         loadChart(false);
     }
 
     private void switchPeriod(int index) {
+        boolean trends = selectedTab == R.id.tab_trends;
         if (index == (trends ? trendPeriod : pricePeriod)) return;
         if (trends) trendPeriod = index;
         else pricePeriod = index;
@@ -172,7 +186,15 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void renderTabs() {
-        viewTabs.check(trends ? R.id.tab_trends : R.id.tab_prices);
+        viewTabs.check(selectedTab);
+        boolean showAccuracy = selectedTab == R.id.tab_accuracy;
+        findViewById(R.id.market_panel).setVisibility(showAccuracy ? View.GONE : View.VISIBLE);
+        accuracy.setVisibility(showAccuracy ? View.VISIBLE : View.GONE);
+        if (showAccuracy) {
+            outlook.show(null);
+            return;
+        }
+        boolean trends = selectedTab == R.id.tab_trends;
         int[] labels = trends ? TREND_LABELS : PRICE_LABELS;
         int selected = trends ? trendPeriod : pricePeriod;
         for (int index = 0; index < periods.length; index++) {
@@ -188,25 +210,28 @@ public final class MainActivity extends AppCompatActivity {
         ConnectionSettings connection = Store.settings(this);
         if (!today.equals(cacheDate) || !Objects.equals(connection, cachedSettings)) {
             seriesCache.clear();
+            accuracyCache.clear();
             cachedSettings = connection;
             cacheDate = today;
         }
 
-        boolean history = trends;
+        if (selectedTab == R.id.tab_accuracy) {
+            loadAccuracy(connection, refreshData);
+            return;
+        }
+        boolean history = selectedTab == R.id.tab_trends;
         int key = history ? 3 + trendPeriod : pricePeriod;
         int days = history ? TREND_DAYS[trendPeriod] : pricePeriod == 2 ? 7 : 1;
         LocalDate start = history ? today.minusDays(days) : today.plusDays(pricePeriod == 0 ? 0 : 1);
-        CachedSeries cached = seriesCache.get(key);
+        Cached<MarketSeries> cached = seriesCache.get(key);
         String heading = MarketSeries.heading(start, days);
-        showSeries(cached == null ? null : cached.series, heading);
+        showSeries(cached == null ? null : cached.data, heading);
         optionalText(R.id.series_status, "");
         if (connection == null) {
             optionalText(R.id.series_status, "Connect to your Pi in Settings to see prices.");
             return;
         }
-        if (!refreshData && cached != null && SystemClock.elapsedRealtime() - cached.receivedAt < CHART_CACHE_MS) {
-            return;
-        }
+        if (!refreshData && cached != null && cached.fresh()) return;
 
         optionalText(R.id.series_status, history ? "Loading price history…" : "Loading prices…");
         int generation = chartGeneration;
@@ -220,7 +245,7 @@ public final class MainActivity extends AppCompatActivity {
                         : MarketSeries.prices(api.prices(start, days, cancellation), start, days);
                 runOnUiThread(() -> {
                     if (!started || generation != chartGeneration) return;
-                    seriesCache.put(key, new CachedSeries(result));
+                    seriesCache.put(key, new Cached<>(result));
                     showSeries(result, heading);
                     optionalText(R.id.series_status, "");
                 });
@@ -228,6 +253,51 @@ public final class MainActivity extends AppCompatActivity {
                 String message = chartError(ex);
                 runOnUiThread(() -> {
                     if (started && generation == chartGeneration) optionalText(R.id.series_status, message);
+                });
+            }
+        });
+    }
+
+    private void selectAccuracyLead(int lead) {
+        if (accuracyLead == lead) return;
+        accuracyLead = lead;
+        accuracyDate = null;
+        loadChart(false);
+    }
+
+    private void selectAccuracyDate(LocalDate date) {
+        accuracyDate = date;
+        Cached<AccuracySeries> cached = accuracyCache.get(accuracyLead);
+        if (cached != null) accuracy.show(cached.data, accuracyDate, accuracyLead);
+    }
+
+    private void loadAccuracy(ConnectionSettings connection, boolean refreshData) {
+        int lead = accuracyLead;
+        Cached<AccuracySeries> cached = accuracyCache.get(lead);
+        accuracy.show(cached == null ? null : cached.data, accuracyDate, lead);
+        if (connection == null) {
+            accuracy.status(getString(R.string.connect_pi_short));
+            return;
+        }
+        if (!refreshData && cached != null && cached.fresh()) return;
+
+        accuracy.status(getString(R.string.accuracy_loading));
+        int generation = chartGeneration;
+        PhoneApi.Cancellation cancellation = new PhoneApi.Cancellation();
+        chartCancellation = cancellation;
+        chartRequest = chartLoader.submit(() -> {
+            try {
+                PhoneApi api = new PhoneApi(connection);
+                AccuracySeries result = new AccuracySeries(api.accuracy(AccuracySeries.LOOKBACK_DAYS, lead, cancellation));
+                runOnUiThread(() -> {
+                    if (!started || generation != chartGeneration) return;
+                    accuracyCache.put(lead, new Cached<>(result));
+                    accuracy.show(result, accuracyDate, lead);
+                });
+            } catch (IOException | JSONException | IllegalArgumentException | DateTimeException ex) {
+                String message = chartError(ex);
+                runOnUiThread(() -> {
+                    if (started && generation == chartGeneration) accuracy.status(message);
                 });
             }
         });
@@ -253,16 +323,17 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void showSeries(MarketSeries series, String heading) {
+        boolean prices = selectedTab == R.id.tab_prices;
         text(R.id.series_heading, series == null ? heading : series.heading);
         text(R.id.series_minimum, series == null ? "—" : series.minimum());
         text(R.id.series_average, series == null ? "—" : series.average());
         text(R.id.series_maximum, series == null ? "—" : series.maximum());
         optionalText(R.id.series_note, series == null ? "" : series.note());
-        findViewById(R.id.chart_legend_published).setVisibility(series != null && !trends && series.hasPublished
+        findViewById(R.id.chart_legend_published).setVisibility(series != null && prices && series.hasPublished
                 ? View.VISIBLE : View.GONE);
-        findViewById(R.id.chart_legend_estimated).setVisibility(series != null && !trends && series.hasEstimated
+        findViewById(R.id.chart_legend_estimated).setVisibility(series != null && prices && series.hasEstimated
                 ? View.VISIBLE : View.GONE);
-        outlook.show(!trends && pricePeriod == 2 ? series : null);
+        outlook.show(prices && pricePeriod == 2 ? series : null);
         if (series == null) chart.setData(Collections.emptyList(), false, null, null);
         else chart.setData(series.samples, series.daily, series.windowStart(), series.windowEnd());
     }
@@ -277,7 +348,7 @@ public final class MainActivity extends AppCompatActivity {
         TextView window = sheet.findViewById(R.id.forecast_day_window);
         window.setVisibility(day.window == null ? View.GONE : View.VISIBLE);
         if (day.window != null) {
-            window.setText(getString(R.string.forecast_day_window, day.window.timeLabel()));
+            window.setText(day.window.timeLabel());
         }
         sheet.findViewById(R.id.forecast_day_published).setVisibility(detail.hasPublished ? View.VISIBLE : View.GONE);
         sheet.findViewById(R.id.forecast_day_estimated).setVisibility(detail.hasEstimated ? View.VISIBLE : View.GONE);
@@ -291,13 +362,15 @@ public final class MainActivity extends AppCompatActivity {
         dialog.show();
     }
 
-    private static final class CachedSeries {
-        final MarketSeries series;
+    private static final class Cached<T> {
+        final T data;
         final long receivedAt = SystemClock.elapsedRealtime();
 
-        CachedSeries(MarketSeries series) {
-            this.series = series;
+        Cached(T data) {
+            this.data = data;
         }
+
+        boolean fresh() { return SystemClock.elapsedRealtime() - receivedAt < CHART_CACHE_MS; }
     }
 
     private void render() {
@@ -319,20 +392,32 @@ public final class MainActivity extends AppCompatActivity {
         optionalText(R.id.observed, snapshot == null ? "" : snapshot.observedText(now, false));
         optionalText(R.id.battery_details, snapshot == null ? "" : snapshot.batteryDetail(now));
 
-        String window = snapshot == null ? "" : snapshot.chargeWindow(now);
-        optionalText(R.id.charge_window, snapshot == null ? "—" : window);
+        String window = snapshot == null ? "" : snapshot.chargeHeadline(now);
+        optionalText(R.id.charge_window, window.isEmpty() ? "—" : window);
         String plan = "";
         if (snapshot != null) {
             if (snapshot.recommendationExpired(now)) plan = getString(R.string.refresh_plan_short);
             else if (snapshot.plan != null && window.isEmpty()) plan = snapshot.plan;
-            else if (snapshot.plan != null && snapshot.plan.contains("Charge ahead:")) {
-                plan = getString(R.string.charge_ahead_short);
-            }
         }
         optionalText(R.id.plan, plan);
+        renderChargeFacts(window.isEmpty() ? null : snapshot);
         String pushState = settings == null || !pushConfigured ? ""
                 : preferences.getString(Store.PUSH_MESSAGE, "Connecting push notifications…");
         optionalText(R.id.push_status, pushState);
+    }
+
+    private void renderChargeFacts(Snapshot snapshot) {
+        String duration = snapshot == null ? "" : snapshot.chargeDurationText();
+        String target = snapshot == null || snapshot.targetSoc == null || snapshot.chargeStarts == null ? ""
+                : Math.round(snapshot.targetSoc) + "%";
+        boolean estimated = snapshot != null && "estimate".equals(snapshot.chargePriceStatus);
+        optionalText(R.id.charge_duration, duration);
+        optionalText(R.id.charge_target, target);
+        findViewById(R.id.charge_duration).setContentDescription(getString(R.string.charge_duration_spoken, duration));
+        findViewById(R.id.charge_target).setContentDescription(getString(R.string.charge_target_spoken, target));
+        findViewById(R.id.charge_estimate_label).setVisibility(estimated ? View.VISIBLE : View.GONE);
+        findViewById(R.id.charge_facts).setVisibility(duration.isEmpty() && target.isEmpty() && !estimated
+                ? View.GONE : View.VISIBLE);
     }
 
     private void text(int id, String value) {

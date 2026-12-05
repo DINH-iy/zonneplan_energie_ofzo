@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accuracy">Accuracy</string>
+    <string name="accuracy_date">Choose date</string>
+    <string name="accuracy_forecast_lead">Forecast lead time</string>
+    <plurals name="accuracy_lead">
+        <item quantity="one">%d day ahead</item>
+        <item quantity="other">%d days ahead</item>
+    </plurals>
+    <string name="accuracy_actual">Actual · bars</string>
+    <string name="accuracy_estimate">Original estimate · line</string>
+    <string name="accuracy_units">Zonneplan all-in · Amsterdam time</string>
+    <string name="accuracy_error">Average absolute error · €%1$s/kWh</string>
+    <string name="accuracy_empty">No completed comparisons at this lead yet.</string>
+    <string name="accuracy_loading">Loading forecast comparisons…</string>
+</resources>
