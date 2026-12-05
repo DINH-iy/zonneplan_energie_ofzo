@@ -205,7 +205,7 @@ The winner is refit on all eligible history. A trained model uses three `HistGra
 
 ### Check the accuracy of the charging forecast
 
-The daily accuracy figure is for the **blind next-day model**. Sunday's message includes a separate section for days **2–7 ahead**. Each lead starts showing its most recent 56 days of average absolute price error and p10–p90 coverage when at least **14 complete estimated delivery days** have been scored. Published quotes and incomplete delivery days are excluded. The blind next-day figure remains separate in the detailed `forecast` reply. For a report including the last-week benchmark, run this read-only command on the Pi:
+The daily accuracy figure is for the **blind next-day model**. Sunday's message includes a separate section for days **2–7 ahead**. After **14 complete estimated delivery days** per lead, it reports average absolute price error, p10–p90 coverage, and the extra all-in price paid when selecting the forecast's cheapest one-hour window instead of the published cheapest hour. The charging metric assumes equal energy in each quarter and compares one continuous hour within the same day. Published quotes in the forecast and incomplete delivery days are excluded. The blind next-day figure remains separate in the detailed `forecast` reply. The read-only Pi report also includes signed bias and the last-week benchmark:
 
 ```bash
 sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \

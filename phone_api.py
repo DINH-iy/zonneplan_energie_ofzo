@@ -71,7 +71,9 @@ def optional_nonnegative(value):
 
 def charging_forecast(rows, at, reading, forecast_expires):
     result = {'window': None, 'target_soc': None, 'summary': None, 'valid_until': None,
-              'start_at': None, 'end_at': None, 'duration_minutes': None, 'price_status': None}
+              'start_at': None, 'end_at': None, 'duration_minutes': None, 'price_status': None,
+              'average_price': None, 'session_cost': None, 'grid_kwh': None, 'saving_vs_now': None,
+              'first_reason': None}
     if reading is None:
         result['summary'] = 'Battery reading unavailable. Refresh to try the car again.'
         return result
@@ -96,6 +98,12 @@ def charging_forecast(rows, at, reading, forecast_expires):
 
     first, *later = plan['sessions']
     lines = [f"First session: {first['grid_kwh']:.1f} kWh, about €{first['cost']:.2f}."]
+    reason = plan.get('first_reason')
+    if reason == 'restore_reserve':
+        lines.append('Battery is below your reserve, so the first session starts as soon as possible.')
+    savings = plan.get('saving_vs_now')
+    if savings is not None:
+        lines.append(f'Waiting saves about €{savings:.2f} compared with charging now at published prices.')
     for session in later[:2]:
         lines.append(f"Then {label(session)}: {session['grid_kwh']:.1f} kWh, "
                      f"target {session['target_soc']:.0f}%.")
@@ -112,6 +120,9 @@ def charging_forecast(rows, at, reading, forecast_expires):
             'summary': '\n'.join(lines), 'valid_until': iso_utc(datetime.fromtimestamp(expires, UTC)),
             'start_at': iso_utc(datetime.fromtimestamp(start, UTC)),
             'end_at': iso_utc(datetime.fromtimestamp(end, UTC)), 'duration_minutes': (end - start) // 60,
+            'average_price': first['cost'] / first['grid_kwh'],
+            'session_cost': round(first['cost'], 2), 'grid_kwh': round(first['grid_kwh'], 2),
+            'saving_vs_now': savings, 'first_reason': reason,
             'price_status': 'published' if all(ts in published for ts in range(start, end, 900)) else 'estimate'}
 
 

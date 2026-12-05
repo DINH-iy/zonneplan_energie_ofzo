@@ -32,6 +32,7 @@ import java.security.GeneralSecurityException;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -398,26 +399,33 @@ public final class MainActivity extends AppCompatActivity {
         if (snapshot != null) {
             if (snapshot.recommendationExpired(now)) plan = getString(R.string.refresh_plan_short);
             else if (snapshot.plan != null && window.isEmpty()) plan = snapshot.plan;
+            else if (!window.isEmpty()) plan = chargeFacts(snapshot);
         }
         optionalText(R.id.plan, plan);
-        renderChargeFacts(window.isEmpty() ? null : snapshot);
+        String bill = window.isEmpty() || snapshot.chargeCost == null || snapshot.chargeEnergy == null ? ""
+                : getString(R.string.charge_bill, snapshot.chargeCost, snapshot.chargeEnergy);
+        optionalText(R.id.charge_bill, bill);
         String pushState = settings == null || !pushConfigured ? ""
                 : preferences.getString(Store.PUSH_MESSAGE, "Connecting push notifications…");
         optionalText(R.id.push_status, pushState);
     }
 
-    private void renderChargeFacts(Snapshot snapshot) {
-        String duration = snapshot == null ? "" : snapshot.chargeDurationText();
-        String target = snapshot == null || snapshot.targetSoc == null || snapshot.chargeStarts == null ? ""
-                : Math.round(snapshot.targetSoc) + "%";
-        boolean estimated = snapshot != null && "estimate".equals(snapshot.chargePriceStatus);
-        optionalText(R.id.charge_duration, duration);
-        optionalText(R.id.charge_target, target);
-        findViewById(R.id.charge_duration).setContentDescription(getString(R.string.charge_duration_spoken, duration));
-        findViewById(R.id.charge_target).setContentDescription(getString(R.string.charge_target_spoken, target));
-        findViewById(R.id.charge_estimate_label).setVisibility(estimated ? View.VISIBLE : View.GONE);
-        findViewById(R.id.charge_facts).setVisibility(duration.isEmpty() && target.isEmpty() && !estimated
-                ? View.GONE : View.VISIBLE);
+    private String chargeFacts(Snapshot snapshot) {
+        var facts = new ArrayList<String>(4);
+        String duration = snapshot.chargeDurationText();
+        if (!duration.isEmpty()) facts.add(duration);
+        if (snapshot.targetSoc != null && snapshot.chargeStarts != null) {
+            facts.add(getString(R.string.charge_target_short, Math.round(snapshot.targetSoc)));
+        }
+        boolean estimated = "estimate".equals(snapshot.chargePriceStatus);
+        if (snapshot.chargePrice != null && snapshot.chargeCost == null) {
+            facts.add(getString(estimated ? R.string.charge_estimated_price : R.string.charge_price,
+                    snapshot.chargePrice));
+        } else if (estimated) {
+            facts.add(getString(R.string.chart_estimated));
+        }
+        if (snapshot.restoresReserve) facts.add(getString(R.string.charge_below_reserve));
+        return String.join(" · ", facts);
     }
 
     private void text(int id, String value) {

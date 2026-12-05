@@ -4,6 +4,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from datetime import timedelta
+from itertools import pairwise
 from statistics import mean
 
 from common import DATA, TZ, db, local, midnight, now, quarters, stamp
@@ -55,6 +56,22 @@ def accuracy(days=7, at=None, *, include_today=False):
     return sum(r['mae'] * r['samples'] for r in rows) / count if count else None
 
 
+def one_hour_window_premium(predicted, actual):
+    """Actual price premium of the cheapest one-hour window picked by the forecast."""
+    starts = sorted(actual)
+    if len(starts) < 4 or predicted.keys() != actual.keys():
+        return None
+    if any(right - left != 900 for left, right in pairwise(starts)):
+        return None
+    costs = []
+    for i in range(len(starts) - 3):
+        window = starts[i:i+4]
+        costs.append((mean(predicted[ts] for ts in window), mean(actual[ts] for ts in window)))
+    # Keep the first window on price ties, just like the live price chart.
+    selected = min(costs, key=lambda window: window[0])[1]
+    return max(0., selected - min(window[1] for window in costs))
+
+
 def forecast_quality(connection, days=56, at=None, *, complete_estimates_only=False):
     """Score as-issued estimates, with one run per local issue day and lead."""
     today = (at or now()).astimezone(TZ).date()
@@ -79,6 +96,7 @@ def forecast_quality(connection, days=56, at=None, *, complete_estimates_only=Fa
                      if day >= start and set(by_ts) == set(quarters(day))}
 
     samples = defaultdict(lambda: defaultdict(list))
+    forecasts = defaultdict(lambda: defaultdict(dict))
     rows = connection.execute('''SELECT issued,ts,p10,p50,p90 FROM forecasts
                                 WHERE ts>=? AND ts<? AND source='estimate' ''', (lower, upper))
     for issued, ts, p10, p50, p90 in rows:
@@ -96,7 +114,8 @@ def forecast_quality(connection, days=56, at=None, *, complete_estimates_only=Fa
         # repeated autumn quarter uses the mean of the available matching quotes.
         reference = [p for p, seen in seasonal[last_week, delivery.hour, delivery.minute] if seen <= issued]
         baseline_error = abs(mean(reference) - price) if reference else None
-        samples[lead][delivery.date()].append((abs(p50-price), p10 <= price <= p90, p90-p10, baseline_error))
+        forecasts[lead][delivery.date()][ts] = p50
+        samples[lead][delivery.date()].append((p50-price, p10 <= price <= p90, p90-p10, baseline_error))
 
     result = {}
     for lead, delivery_days in sorted(samples.items()):
@@ -105,10 +124,14 @@ def forecast_quality(connection, days=56, at=None, *, complete_estimates_only=Fa
                   if day in complete or not complete_estimates_only for entry in entries]
         if not values:
             continue
-        paired = [(error, baseline) for error, _, _, baseline in values if baseline is not None]
-        result[lead] = dict(quarters=len(values), mae=mean(v[0] for v in values),
+        paired = [(abs(error), baseline) for error, _, _, baseline in values if baseline is not None]
+        premiums = [premium for day in complete
+                    if (premium := one_hour_window_premium(forecasts[lead][day], actual[day])) is not None]
+        result[lead] = dict(quarters=len(values), mae=mean(abs(v[0]) for v in values),
+                            bias=mean(v[0] for v in values),
                             coverage=mean(v[1] for v in values), width=mean(v[2] for v in values),
                             complete_days=len(complete),
+                            one_hour_premium=mean(premiums) if premiums else None,
                             paired_quarters=len(paired),
                             paired_mae=mean(v[0] for v in paired) if paired else None,
                             weekly_baseline_mae=mean(v[1] for v in paired) if paired else None)
@@ -130,12 +153,13 @@ def main():
         print('No completed days with saved estimates to score yet. Published prices are excluded.')
         return
     print('All price errors and interval widths are in all-in EUR/kWh.')
-    print('Lead  Quarters      MAE  Range hit  Avg width  Paired  Model MAE  Last-week MAE')
+    print('Lead  Quarters      MAE      Bias  Range hit  Avg width  Paired  Model MAE  Last-week MAE  1h premium')
     for lead, row in report.items():
         model = f"{row['paired_mae']:.3f}" if row['paired_quarters'] else '-'
         baseline = f"{row['weekly_baseline_mae']:.3f}" if row['paired_quarters'] else '-'
-        print(f"D+{lead:<2}  {row['quarters']:>7}  {row['mae']:>7.3f}  {row['coverage']:>9.1%}"
-              f"  {row['width']:>9.3f}  {row['paired_quarters']:>6}  {model:>9}  {baseline:>13}")
+        premium = f"{row['one_hour_premium']:.3f}" if row['one_hour_premium'] is not None else '-'
+        print(f"D+{lead:<2}  {row['quarters']:>7}  {row['mae']:>7.3f}  {row['bias']:>+8.3f}  {row['coverage']:>9.1%}"
+              f"  {row['width']:>9.3f}  {row['paired_quarters']:>6}  {model:>9}  {baseline:>13}  {premium:>10}")
     print('Model and last-week MAE use the same paired quarters. A calibrated p10–p90 range targets 80% hits.')
 
 

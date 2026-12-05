@@ -359,8 +359,63 @@ class AppTests(unittest.TestCase):
         self.assertTrue(early)
         self.assertGreater(max(s['target_soc'] for s in early),85)
         self.assertTrue(all(s['target_soc']<=90.001 for s in result['sessions']))
+        self.assertTrue(all(s['end'] - s['start'] >= 3600 for s in result['sessions']))
         stale=plan(rows,at+timedelta(hours=13))
         self.assertIn('out of date',stale['status'])
+
+    def test_charging_prefers_a_cheap_published_hour_to_isolated_low_prices(self):
+        from car import plan
+
+        at = datetime(2026, 12, 6, 22, 45, tzinfo=TZ)
+        published_hour = stamp(at.replace(day=7, hour=3, minute=0))
+        estimated_hour = published_hour - 7200
+        rows = []
+        for i in range(96):
+            ts = stamp(at) + i * 900
+            published = not estimated_hour <= ts < estimated_hour + 3600
+            if estimated_hour <= ts < estimated_hour + 3600 or published_hour <= ts < published_hour + 3600:
+                price = .20
+            else:
+                price = .05 if i == 0 else .42
+            rows.append(dict(ts=ts, p10=price, p50=price, p90=price, source='published' if published else 'estimate'))
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00', 'RESERVE_SOC': '20'}
+        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=4):
+            result = plan(rows, at, reading={'soc': 20, 'stale': False})
+            rows[1]['source'] = 'estimate'
+            unconfirmed = plan(rows, at, reading={'soc': 20, 'stale': False})
+
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(len(result['sessions']), 1)
+        first = result['sessions'][0]
+        self.assertEqual((first['start'], first['end']), (published_hour, published_hour + 3600))
+        self.assertAlmostEqual(first['grid_kwh'], 10.6)
+        self.assertEqual(result['saving_vs_now'], 1.35)
+        self.assertIsNone(unconfirmed['saving_vs_now'])
+
+    def test_charging_with_less_than_an_hour_before_a_trip_has_no_normal_target(self):
+        from car import plan
+
+        at = datetime(2026, 12, 7, 7, 15, tzinfo=TZ)
+        rows = [dict(ts=stamp(at) + 900*i, p10=.30, p50=.30, p90=.30, source='published') for i in range(96)]
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00', 'RESERVE_SOC': '20'}
+        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=3):
+            result = plan(rows, at, reading={'soc': 20, 'stale': False})
+
+        self.assertIn('unavailable before the next trip', result['status'])
+        self.assertNotIn('sessions', result)
+
+    def test_charging_does_not_make_an_hour_by_exceeding_headroom(self):
+        from car import plan
+
+        at = datetime(2026, 12, 6, 23, 0, tzinfo=TZ)
+        rows = [dict(ts=stamp(at) + 900*i, p10=.30, p50=.30, p90=.30, source='published') for i in range(96)]
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00',
+                    'RESERVE_SOC': '20', 'MAX_SOC': '25'}
+        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=1.7):
+            result = plan(rows, at, reading={'soc': 21, 'stale': False})
+
+        self.assertIn('No safe one-hour charging plan', result['status'])
+        self.assertNotIn('sessions', result)
 
     def test_scheduler_still_runs_at_1530_after_early_boot(self):
         from main import tick

@@ -89,7 +89,7 @@ public final class ForecastOverview extends LinearLayout {
         }
 
         String timeLabel = window.timeLabel();
-        clock.setText(timeLabel);
+        clock.setText(wrappableRange(timeLabel));
         clock.setVisibility(VISIBLE);
         source.setVisibility(VISIBLE);
         source.setImageResource(window.published ? R.drawable.forecast_window_published
@@ -99,7 +99,7 @@ public final class ForecastOverview extends LinearLayout {
         price.setText(value);
         if (hasRange) {
             String range = context.getString(R.string.forecast_window_price_range, money(window.low), money(window.high));
-            band.setText(range);
+            band.setText(wrappableRange(range));
             band.setVisibility(VISIBLE);
             row.setContentDescription(context.getString(R.string.forecast_window_range_description,
                     spokenDate, timeLabel, value, range));
@@ -112,5 +112,10 @@ public final class ForecastOverview extends LinearLayout {
 
     private static String money(double price) {
         return String.format(Locale.ENGLISH, "%s€%.3f", price <= -0.0005 ? "−" : "", Math.abs(price));
+    }
+
+    private static String wrappableRange(String range) {
+        // Wrap after the separator while preserving the original text for speech.
+        return range.replace("–", "–\u200b");
     }
 }

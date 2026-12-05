@@ -38,6 +38,10 @@ final class Snapshot {
     final Instant chargeEnds;
     final int chargeMinutes;
     final String chargePriceStatus;
+    final Double chargePrice;
+    final Double chargeCost;
+    final Double chargeEnergy;
+    final boolean restoresReserve;
     final Double targetSoc;
     final String plan;
     final String forecast;
@@ -65,6 +69,10 @@ final class Snapshot {
         chargeEnds = instant(planJson, "end_at");
         chargeMinutes = planJson.optInt("duration_minutes", 0);
         chargePriceStatus = nullableText(planJson, "price_status");
+        chargePrice = finiteNumber(planJson, "average_price");
+        chargeCost = finiteNumber(planJson, "session_cost");
+        chargeEnergy = finiteNumber(planJson, "grid_kwh");
+        restoresReserve = "restore_reserve".equals(nullableText(planJson, "first_reason"));
         double target = planJson.optDouble("target_soc", Double.NaN);
         targetSoc = Double.isFinite(target) && target >= 0 && target <= 100 ? target : null;
         plan = nullableText(planJson, "summary");
@@ -128,13 +136,18 @@ final class Snapshot {
         }
         if (!oldReading && Double.isFinite(rangeKm) && rangeKm >= 0) {
             if (text.length() > 0) text.append(" · ");
-            text.append(Math.round(rangeKm)).append(" km estimated range");
+            text.append(Math.round(rangeKm)).append(" km range");
         }
         return text.toString();
     }
 
     static String formatTime(Instant instant) {
         return LOCAL_TIME.format(instant);
+    }
+
+    private static Double finiteNumber(JSONObject json, String key) {
+        double value = json.optDouble(key, Double.NaN);
+        return Double.isFinite(value) ? value : null;
     }
 
     private static String nullableText(JSONObject json, String key) {

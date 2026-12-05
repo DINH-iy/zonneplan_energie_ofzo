@@ -45,7 +45,8 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(data['battery']['observed_at'], phone_api.iso_utc(measured))
         self.assertTrue(data['battery']['stale'])
         self.assertIsNone(data['plan']['target_soc'])
-        for field in ('start_at', 'end_at', 'duration_minutes', 'price_status'):
+        for field in ('start_at', 'end_at', 'duration_minutes', 'price_status',
+                      'average_price', 'session_cost', 'grid_kwh', 'saving_vs_now'):
             self.assertIsNone(data['plan'][field])
         self.assertIsNone(data['forecast']['summary'])
         plan.assert_not_called()
@@ -57,7 +58,8 @@ class PhoneApiTests(unittest.TestCase):
                    'end': stamp(self.at + timedelta(hours=12)),
                    'target_soc': 80, 'grid_kwh': 25, 'cost': 5}
         rows = [{'ts': ts, 'source': 'published'} for ts in range(session['start'], session['end'], 900)]
-        planned = {'status': 'ok', 'sessions': [session], 'reason': 'Charge ahead: two expensive days.'}
+        planned = {'status': 'ok', 'sessions': [session], 'reason': 'Charge ahead: two expensive days.',
+                   'saving_vs_now': 1.25}
         with patch('phone_api.latest', return_value={'issued': issued.isoformat()}), \
                 patch('phone_api.advice_rows', return_value=rows), \
                 patch('phone_api.format_weekly', return_value='**Outlook**\n€0.200/kWh\nReact to rate.'), \
@@ -76,6 +78,9 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(data['plan']['end_at'], phone_api.iso_utc(self.at + timedelta(hours=12)))
         self.assertEqual(data['plan']['duration_minutes'], 180)
         self.assertEqual(data['plan']['price_status'], 'published')
+        self.assertAlmostEqual(data['plan']['average_price'], .20)
+        self.assertEqual((data['plan']['session_cost'], data['plan']['grid_kwh'], data['plan']['saving_vs_now']),
+                         (5, 25, 1.25))
         self.assertIn('03:00–06:00', data['plan']['window'])
         self.assertIn('€5.00', data['plan']['summary'])
         self.assertEqual(data['forecast'], {'issued_at': phone_api.iso_utc(issued),
@@ -119,6 +124,7 @@ class PhoneApiTests(unittest.TestCase):
             result = car_plan(rows, start, reading={'soc': 5, 'stale': False})
 
         self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['first_reason'], 'restore_reserve')
         self.assertEqual(result['sessions'][0]['start'], stamp(start))
         self.assertAlmostEqual(result['sessions'][0]['target_soc'], 20)
 

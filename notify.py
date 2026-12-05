@@ -297,8 +297,10 @@ def format_weekly(rows, at):
         if days < min_days:
             lines.append(f'{lead} days ahead: collecting data ({days}/{min_days} days).')
         else:
+            premium = result['one_hour_premium']
+            charge_error = f' · chosen 1 h cost €{premium:.3f}/kWh extra' if premium is not None else ''
             lines.append(f"{lead} days ahead: €{result['mae']:.3f}/kWh miss · "
-                         f"{result['coverage']:.0%} inside p10–p90 · {days} days.")
+                         f"{result['coverage']:.0%} inside p10–p90 · {days} days{charge_error}.")
     error = accuracy(7, at)
     error_text = f'€{error:.3f}/kWh miss' if error is not None else 'not available yet'
     lines.append(f'Blind next-day check (last 7 days): {error_text}. Price days collected: {count}.')

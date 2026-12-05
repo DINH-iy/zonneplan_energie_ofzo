@@ -7,14 +7,17 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import requests
-from scipy.optimize import linprog
-from scipy.sparse import tril, vstack
+from scipy.optimize import Bounds, LinearConstraint, milp
+from scipy.sparse import bmat, csc_matrix, diags, eye
 
 from common import TZ, db, get_state, local, now, set_state, stamp
 from model import weather_map
 from polestar import PolestarError, read_battery
 
 log = logging.getLogger(__name__)
+MIN_CHARGE_QUARTERS = 4
+PLANNING_SECONDS = 3.0
+ENERGY_TOLERANCE = 1e-6
 
 
 def number(key, default):
@@ -122,6 +125,51 @@ def clock(value):
     return h*60+m
 
 
+def charging_schedule(costs, available, grid_per_quarter, efficiency, trips, initial, minimum, maximum):
+    """Schedule full-rate quarters in continuous hours, with at most one partial tail per run."""
+    n = len(costs)
+    identity = eye(n, format='csc')
+    empty = csc_matrix((n, n))
+    previous = diags([1.0], [-1], shape=(n, n), format='csc') if n > 1 else empty
+    offsets = range(1, min(MIN_CHARGE_QUARTERS, n))
+    next_quarters = diags([[1.0]] * len(offsets), list(offsets), shape=(n, n), format='csc') if offsets else empty
+    # A full quarter following an inactive one forces the next three to be fully active, too.
+    minimum_run = (MIN_CHARGE_QUARTERS - 1) * (identity - previous) - next_quarters
+    # Variables are full-quarter indicators, optional trailing kWh and battery kWh after each quarter.
+    constraints = bmat([
+        [minimum_run, empty, empty],
+        [-grid_per_quarter * previous, identity, empty],  # A partial charge must follow a full quarter.
+        [grid_per_quarter * identity, identity, empty],   # Full or partial, never both in a quarter.
+        [grid_per_quarter * previous.T, identity, empty], # A partial tail ends the continuous session.
+        [efficiency * grid_per_quarter * identity, efficiency * identity, previous - identity],
+    ], format='csc')
+    balance = np.array(trips, dtype=float)
+    balance[0] -= initial
+    prices = np.asarray(costs)
+    zeros = np.zeros(n)
+    high = np.concatenate([available, grid_per_quarter * available, maximum])
+    low = np.concatenate([zeros, zeros, minimum])
+    solution = milp(np.concatenate([grid_per_quarter * prices, prices, zeros]),
+                    integrality=np.concatenate([np.ones(n), zeros, zeros]), bounds=Bounds(low, high),
+                    constraints=LinearConstraint(constraints, np.r_[np.full(4*n, -np.inf), balance],
+                                                 np.r_[zeros, zeros, np.full(2*n, grid_per_quarter), balance]),
+                    options={'time_limit': PLANNING_SECONDS, 'mip_rel_gap': .005})
+    if solution.x is None:
+        return None, solution.status
+    full = np.rint(solution.x[:n])
+    energy = full * grid_per_quarter + np.clip(solution.x[n:2*n], 0, grid_per_quarter)
+    energy[energy <= ENERGY_TOLERANCE] = 0
+    changes = np.diff(np.r_[0, full, 0])
+    # A time-limited solve can still return a usable incumbent. Check the rounded result before giving advice.
+    soc = initial + efficiency * np.cumsum(energy) - np.cumsum(trips)
+    if (np.any(np.flatnonzero(changes == -1) - np.flatnonzero(changes == 1) < MIN_CHARGE_QUARTERS)
+            or np.any(energy > grid_per_quarter + ENERGY_TOLERANCE)
+            or np.any(energy[available == 0] > ENERGY_TOLERANCE)
+            or np.any(soc < minimum - 1e-5) or np.any(soc > maximum + 1e-5)):
+        return None, solution.status
+    return energy, solution.status
+
+
 def plan(rows, at=None, *, reading=None):
     at = at or now()
     car = reading if reading is not None else vehicle(at)
@@ -148,7 +196,7 @@ def plan(rows, at=None, *, reading=None):
         return dict(status='Charge plan unavailable: current/future quarter data has gaps.')
     with db() as c:
         weather = weather_map([dict(r) for r in c.execute('SELECT * FROM weather ORDER BY issued')], stamp(at))
-    consumption, bounds, costs = [], [], []
+    consumption, available, costs = [], [], []
     for row in rows:
         dt = local(row['ts'])
         minute = dt.hour * 60 + dt.minute
@@ -158,13 +206,16 @@ def plan(rows, at=None, *, reading=None):
         trip = commute_kwh(w[2], w[0]) if working and minute in [departure, returned] else 0
         consumption.append(trip)
         home = not working or minute < departure or minute > returned
-        bounds.append((0, power * .25 if home else 0))
+        available.append(int(home))
         # Penalize uncertainty on unpublished days; this is a planning preference.
-        costs.append(row['p50'] + .25*(row['p90']-row['p10']))
+        published = row.get('source') == 'published'
+        premium = 0 if published else .25 * (row['p90'] - row['p10']) + 1e-6
+        costs.append(row['p50'] + premium + 1e-7)
     initial = car['soc']/100 * cap
+    available = np.asarray(available)
+    grid_per_quarter = power / 4
     demand = np.cumsum(consumption)
     n = len(rows)
-    lower = tril(np.ones((n,n)), format='csr') * efficiency
     # SoC after every quarter must stay above reserve and below configured limit.
     # Permit initial SoC above the cap, while preventing additional overfilling.
     upper = np.maximum(limit, initial-demand)
@@ -173,18 +224,29 @@ def plan(rows, at=None, *, reading=None):
         # If already below reserve, require the earliest physically possible recovery.
         # The reserve still applies after the first trip, when energy has been used.
         before_trip = demand == 0
-        reachable = initial + efficiency * np.cumsum([available for _, available in bounds])
+        reachable = initial + efficiency * grid_per_quarter * np.cumsum(available)
         minimum[before_trip] = np.minimum(reserve, reachable[before_trip])
-    solution = linprog(costs, A_ub=vstack([lower, -lower], format='csr'),
-                       b_ub=np.concatenate([upper-initial+demand, initial-demand-minimum]),
-                       bounds=bounds, method='highs')
-    if not solution.success:
-        return dict(status='Charge as soon as possible. The planned trips and reserve exceed available energy. '
-                           'Check the route, battery reading and public charging options.', car=car)
-    soc = initial + efficiency * np.cumsum(solution.x) - demand
+    energy, outcome = charging_schedule(costs, available, grid_per_quarter, efficiency, consumption,
+                                        initial, minimum, upper)
+    if energy is None:
+        first_trip = next((i for i, trip in enumerate(consumption) if trip), None)
+        if initial < reserve:
+            status = 'Battery is below reserve. Charge as soon as possible and check the battery before driving.'
+        elif (outcome == 2 and first_trip is not None and initial - demand[first_trip] < reserve
+              and not any(all(available[i:i + MIN_CHARGE_QUARTERS])
+                          for i in range(first_trip - MIN_CHARGE_QUARTERS + 1))):
+            status = ('A full charging hour is unavailable before the next trip and the battery would fall below '
+                      'reserve. Charge where possible and check the battery before leaving.')
+        elif outcome == 2:
+            status = ('No safe one-hour charging plan fits the battery limit and planned trips. '
+                      'If a trip is due soon, check the battery and charging options before leaving.')
+        else:
+            status = 'Could not confirm a safe one-hour charging plan. Refresh to try again.'
+        return dict(status=status, car=car)
+    soc = initial + efficiency * np.cumsum(energy) - demand
     sessions = []
-    for i, grid in enumerate(solution.x):
-        if grid < .01:
+    for i, grid in enumerate(energy):
+        if grid <= ENERGY_TOLERANCE:
             continue
         r = rows[i]
         if sessions and sessions[-1]['end'] == r['ts']:
@@ -197,8 +259,22 @@ def plan(rows, at=None, *, reading=None):
         session['cost'] += float(grid)*r['p50']
         session['target_soc'] = float(soc[i]/cap*100)
     reason = 'Charging is selected across seven days while preserving commute energy and reserve.'
+    saving_vs_now = None
     if sessions:
         first = sessions[0]
+        first_index = (first['start'] - start) // 900
+        length = (first['end'] - first['start']) // 900
+        if (first_index and all(available[:length]) and all(
+                row.get('source') == 'published' for row in rows[:length] + rows[first_index:first_index + length])):
+            # Compare the same kWh profile at the current slot, only if shifting it preserves the rest of the plan.
+            profile = energy[first_index:first_index + length]
+            shifted = energy.copy()
+            shifted[first_index:first_index + length] = 0
+            shifted[:length] = profile
+            shifted_soc = initial + efficiency * np.cumsum(shifted) - demand
+            if np.all(shifted_soc >= minimum - 1e-5) and np.all(shifted_soc <= upper + 1e-5):
+                saving = sum(grid * row['p50'] for grid, row in zip(profile, rows)) - first['cost']
+                saving_vs_now = round(saving, 2) if saving >= .01 else None
         first_price = first['cost']/first['grid_kwh']
         future = []
         tomorrow = at.astimezone(TZ).date()+timedelta(days=1)
@@ -213,7 +289,9 @@ def plan(rows, at=None, *, reading=None):
             reason = (f'Charge ahead: {higher} of the following {len(future)} days have average lower '
                       'price estimates above this first session. Extra energy now may avoid expensive charging later.')
     return dict(status='ok', car=car, sessions=sessions,
+                first_reason='restore_reserve' if sessions and initial < reserve else None,
                 total_cost=sum(s['cost'] for s in sessions),
+                saving_vs_now=saving_vs_now,
                 reason=reason,
                 tomorrow_roundtrip_kwh=sum(v for r,v in zip(rows,consumption)
                     if local(r['ts']).date() == at.astimezone(TZ).date()+timedelta(days=1)),
