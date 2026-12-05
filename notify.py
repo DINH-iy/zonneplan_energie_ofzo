@@ -243,6 +243,11 @@ def format_weekly(rows, at):
     day = at.astimezone(TZ).date()
     with db() as c:
         quality = forecast_quality(c, days=56, at=at, complete_estimates_only=True)
+        reference = None
+        if os.getenv('STROOMVOORSPELLING_API_KEY', '').strip() and os.getenv('STROOMVOORSPELLING_API_SECRET', '').strip():
+            from external_benchmark import benchmark_quality
+
+            reference = benchmark_quality(c, days=56, at=at)
         counts = {}
         for r in c.execute('SELECT ts FROM prices WHERE ts<?', (stamp(midnight(day+timedelta(days=1))),)):
             date = local(r['ts']).date()
@@ -304,6 +309,14 @@ def format_weekly(rows, at):
     error = accuracy(7, at)
     error_text = f'€{error:.3f}/kWh miss' if error is not None else 'not available yet'
     lines.append(f'Blind next-day check (last 7 days): {error_text}. Price days collected: {count}.')
+    if reference is not None:
+        paired = [(lead, result) for lead, result in reference['leads'].items() if result['paired_hours']]
+        if not paired:
+            lines.append('Stroomvoorspelling reference: collecting matching forecast hours.')
+        for lead, result in paired:
+            lines.append(f"Stroomvoorspelling reference D+{lead} · {result['paired_hours']} matched hours. "
+                         f"Our miss €{result['own_mae']:.3f}/kWh · their indicative tariff "
+                         f"€{result['provider_mae']:.3f}/kWh miss vs published Zonneplan.")
     if feedback is not None:
         if sum(feedback):
             lines.append(f'Recent ratings: {feedback[0]} thumbs up and {feedback[1]} thumbs down.')

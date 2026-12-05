@@ -99,8 +99,8 @@ def charging_forecast(rows, at, reading, forecast_expires):
     first, *later = plan['sessions']
     lines = [f"First session: {first['grid_kwh']:.1f} kWh, about €{first['cost']:.2f}."]
     reason = plan.get('first_reason')
-    if reason == 'restore_reserve':
-        lines.append('Battery is below your reserve, so the first session starts as soon as possible.')
+    if reason == 'commute_reserve':
+        lines.append('This plan covers the commute and reserve before departure.')
     savings = plan.get('saving_vs_now')
     if savings is not None:
         lines.append(f'Waiting saves about €{savings:.2f} compared with charging now at published prices.')

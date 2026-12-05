@@ -112,7 +112,7 @@ sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/ele
 
 Manual readings expire after 12 hours by default. For automatic readings, connect to the Polestar Data Portal below. A stale report includes the last known battery percentage and its measurement time when requested in WhatsApp.
 
-The seven-day optimizer buys energy in the least costly available quarter-hours, respects the charger rate, losses, reserve, battery cap and weekday absence, and deducts outbound/return trip energy. It can buy extra tonight when later days are likely expensive, or recommend waiting when sufficient energy is already available. Future uncertainty is penalized using `p50 + 0.25 × (p90 − p10)`. Published quarters have zero forecast spread. Recommendations list estimated grid kWh, cost and target battery level; a partial quarter may require stopping early. This is advice only: v1 does **not** start/stop the charger or car.
+The seven-day optimizer chooses one-hour-or-longer sessions using the charger rate, efficiency, battery cap and commute times. It keeps both commute legs plus the reserve available before departure. While the schedule indicates the car is at home, it can wait below the reserve for a better price. Refresh if the battery reading predates a scheduled trip that has already passed. Future uncertainty adds `0.25 × (p90 − p10)` to the planning price. Recommendations list estimated grid kWh, cost and target battery level. A partial quarter may require stopping early.
 
 Set `MAX_SOC=100` if you want the planner allowed to recommend a full battery ahead of costly days; otherwise it always respects the 90% cap. A full battery still cannot cover arbitrarily many commutes: energy needs and capacity take priority over price. The plan reports infeasibility if the commute and reserve cannot be met. For preconditioning, use the car's own departure timer; this app does not control cabin/battery heating.
 
@@ -211,6 +211,12 @@ The daily accuracy figure is for the **blind next-day model**. Sunday's message 
 sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python \
   /opt/electricity-forecast/score.py --days 56
 ```
+
+### Optional external forecast check
+
+The [Stroomvoorspelling.nl Basis API](https://stroomvoorspelling.nl/wiki/?p=forecast) returns up to 48 hours counted from midnight today. Set `STROOMVOORSPELLING_API_KEY` and `STROOMVOORSPELLING_API_SECRET` from **Mijn account → API-key** in the Pi's `.env` and restart the forecasting service. The app attempts one request per Amsterdam day at 11:30 with a catch-up window before noon. This captures tomorrow's estimates before day-ahead publication when available.
+
+The app stores its own forecast at the same time and scores both hourly curves against averages of four published Zonneplan quarters. It skips any hour already published at forecast time. The weekly update reports both errors over the same matched hours. The provider's indicative retail tariff can differ from Zonneplan's. These snapshots are for comparison. The normal 15:30 price feed and model training continue to use Zonneplan history.
 
 The report groups saved estimates by lead day, excludes published prices and scores only complete delivery days in the past. It uses the last available issue on each Amsterdam date. The last-week benchmark repeats the same quarter from the previous week, if it had already been collected. The paired columns compare both models on exactly the same quarters. Compare the number of quarters, MAE, how often the published price landed inside the band, and how wide the band was. About 80% of prices should fall within well-calibrated p10–p90 bands. With few days of data, these figures can change substantially from one day to the next.
 

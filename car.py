@@ -3,7 +3,7 @@ import json
 import logging
 import math
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 import numpy as np
 import requests
@@ -125,6 +125,17 @@ def clock(value):
     return h*60+m
 
 
+def commute_slots(day, departure, returned):
+    return tuple(stamp(datetime.combine(day, time(*divmod(minute, 60)), TZ))
+                 for minute in (departure, returned))
+
+
+def trip_energy(weather, ts):
+    # Conservative unknown-weather fallback: 0°C and 5 m/s.
+    wind, _, temperature, _ = weather.get(ts // 3600 * 3600, (5, 0, 0, 100))
+    return commute_kwh(temperature, wind)
+
+
 def charging_schedule(costs, available, grid_per_quarter, efficiency, trips, initial, minimum, maximum):
     """Schedule full-rate quarters in continuous hours, with at most one partial tail per run."""
     n = len(costs)
@@ -190,49 +201,68 @@ def plan(rows, at=None, *, reading=None):
     if departure >= returned:
         raise ValueError('Departure must be before return on the same day')
     commute_days = {int(v) for v in os.getenv('COMMUTE_DAYS', '0,1,2,3,4').split(',')}
-    start = (stamp(at) + 899) // 900 * 900
+    current = stamp(at)
+    observed = car.get('updated')
+    if type(observed) is int and 0 < observed < current:
+        day = local(observed).date()
+        last_day = at.astimezone(TZ).date()
+        while day <= last_day:
+            if day.weekday() in commute_days and any(
+                    observed < leg < current for leg in commute_slots(day, departure, returned)):
+                return dict(status='The battery reading is from before a scheduled trip. Refresh it for a charging plan.',
+                            car=car)
+            day += timedelta(days=1)
+
+    start = (current + 899) // 900 * 900
     rows = sorted([r for r in rows if r['ts'] >= start], key=lambda r: r['ts'])
     if not rows or rows[0]['ts'] != start or any(b['ts']-a['ts'] != 900 for a,b in zip(rows, rows[1:])):
         return dict(status='Charge plan unavailable: current/future quarter data has gaps.')
     with db() as c:
         weather = weather_map([dict(r) for r in c.execute('SELECT * FROM weather ORDER BY issued')], stamp(at))
-    consumption, available, costs = [], [], []
+    consumption, available, minimum, costs = [], [], [], []
+    schedule = {}
     for row in rows:
-        dt = local(row['ts'])
-        minute = dt.hour * 60 + dt.minute
-        working = dt.weekday() in commute_days
-        # Conservative unknown-weather fallback: 0°C and 5 m/s.
-        w = weather.get(row['ts']//3600*3600, [5, 0, 0, 100])
-        trip = commute_kwh(w[2], w[0]) if working and minute in [departure, returned] else 0
+        ts = row['ts']
+        day = local(ts).date()
+        trip = required = 0
+        home = True
+        if day.weekday() in commute_days:
+            if day not in schedule:
+                leave, arrive = commute_slots(day, departure, returned)
+                if leave >= arrive:
+                    return dict(status='The configured commute times overlap when the clocks change.', car=car)
+                schedule[day] = (leave, arrive, trip_energy(weather, leave), trip_energy(weather, arrive))
+            leave, arrive, outbound, inbound = schedule[day]
+            home = ts < leave or ts > arrive
+            if not home:
+                if ts == leave:
+                    trip = outbound
+                elif ts == arrive:
+                    trip = inbound
+                # Reserve the return leg at departure, even if the price horizon ends first.
+                required = reserve + (inbound if ts < arrive else 0)
         consumption.append(trip)
-        home = not working or minute < departure or minute > returned
         available.append(int(home))
+        minimum.append(required)
         # Penalize uncertainty on unpublished days; this is a planning preference.
         published = row.get('source') == 'published'
         premium = 0 if published else .25 * (row['p90'] - row['p10']) + 1e-6
         costs.append(row['p50'] + premium + 1e-7)
     initial = car['soc']/100 * cap
     available = np.asarray(available)
+    minimum = np.asarray(minimum)
     grid_per_quarter = power / 4
     demand = np.cumsum(consumption)
-    n = len(rows)
-    # SoC after every quarter must stay above reserve and below configured limit.
+    # The commute floor applies away from home. At home the car can wait below reserve.
     # Permit initial SoC above the cap, while preventing additional overfilling.
     upper = np.maximum(limit, initial-demand)
-    minimum = np.full(n, reserve)
-    if initial < reserve:
-        # If already below reserve, require the earliest physically possible recovery.
-        # The reserve still applies after the first trip, when energy has been used.
-        before_trip = demand == 0
-        reachable = initial + efficiency * grid_per_quarter * np.cumsum(available)
-        minimum[before_trip] = np.minimum(reserve, reachable[before_trip])
     energy, outcome = charging_schedule(costs, available, grid_per_quarter, efficiency, consumption,
                                         initial, minimum, upper)
     if energy is None:
         first_trip = next((i for i, trip in enumerate(consumption) if trip), None)
-        if initial < reserve:
-            status = 'Battery is below reserve. Charge as soon as possible and check the battery before driving.'
-        elif (outcome == 2 and first_trip is not None and initial - demand[first_trip] < reserve
+        if outcome == 2 and not available[0] and initial - demand[0] < minimum[0]:
+            status = 'The battery may not cover the remaining commute plus reserve. Check charging options before driving.'
+        elif (outcome == 2 and first_trip is not None and initial - demand[first_trip] < minimum[first_trip]
               and not any(all(available[i:i + MIN_CHARGE_QUARTERS])
                           for i in range(first_trip - MIN_CHARGE_QUARTERS + 1))):
             status = ('A full charging hour is unavailable before the next trip and the battery would fall below '
@@ -289,7 +319,7 @@ def plan(rows, at=None, *, reading=None):
             reason = (f'Charge ahead: {higher} of the following {len(future)} days have average lower '
                       'price estimates above this first session. Extra energy now may avoid expensive charging later.')
     return dict(status='ok', car=car, sessions=sessions,
-                first_reason='restore_reserve' if sessions and initial < reserve else None,
+                first_reason='commute_reserve' if sessions and initial < reserve and np.any(minimum > 0) else None,
                 total_cost=sum(s['cost'] for s in sessions),
                 saving_vs_now=saving_vs_now,
                 reason=reason,

@@ -113,20 +113,54 @@ class PhoneApiTests(unittest.TestCase):
         self.assertEqual(vehicle.call_count, 2)
         self.assertNotIn('sensitive provider text', '\n'.join(logs.output))
 
-    def test_below_reserve_charges_immediately_even_when_later_is_cheaper(self):
-        start = self.at + timedelta(minutes=15)
-        rows = [dict(ts=stamp(start) + 900*i, p50=.40 if i == 0 else .10, p10=.10, p90=.40)
-                for i in range(12)]
+    def test_parked_below_reserve_can_wait_and_charge_for_both_commute_legs(self):
+        start = datetime(2026, 12, 6, 23, tzinfo=TZ)
+        cheap = stamp(start + timedelta(hours=5, minutes=15))
+        # Include the 08:00 departure, but deliberately stop before the return.
+        times = range(stamp(start), stamp(start + timedelta(hours=9, minutes=15)), 900)
+        rows = []
+        for ts in times:
+            price = .10 if cheap <= ts < cheap + 3600 else .40
+            rows.append(dict(ts=ts, p50=price, p10=price, p90=price, source='published'))
         settings = {'CAR_USABLE_KWH': '75', 'CHARGER_KW': '10.6', 'CHARGE_EFFICIENCY': '.90',
                     'RESERVE_SOC': '20', 'MAX_SOC': '90', 'COMMUTE_DAYS': '0,1,2,3,4',
                     'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00'}
-        with patch.dict(os.environ, settings):
-            result = car_plan(rows, start, reading={'soc': 5, 'stale': False})
+        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=4):
+            result = car_plan(rows, start, reading={'soc': 18, 'stale': False})
 
         self.assertEqual(result['status'], 'ok')
-        self.assertEqual(result['first_reason'], 'restore_reserve')
-        self.assertEqual(result['sessions'][0]['start'], stamp(start))
-        self.assertAlmostEqual(result['sessions'][0]['target_soc'], 20)
+        self.assertEqual(result['first_reason'], 'commute_reserve')
+        session, = result['sessions']
+        self.assertEqual((session['start'], session['end']), (cheap, cheap + 3600))
+        self.assertGreaterEqual(session['target_soc'], 20 + 8/75*100)
+        self.assertAlmostEqual(result['saving_vs_now'], 3.18)
+
+    def test_below_reserve_while_parked_without_upcoming_trips_does_not_force_charging(self):
+        start = datetime(2026, 12, 5, 21, tzinfo=TZ)
+        rows = [dict(ts=stamp(start) + 900*i, p50=.40, p10=.40, p90=.40, source='published')
+                for i in range(12)]
+        with patch.dict(os.environ, {'COMMUTE_DAYS': '0,1,2,3,4'}):
+            result = car_plan(rows, start, reading={'soc': 5, 'stale': False})
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['sessions'], [])
+
+    def test_insufficient_return_energy_does_not_offer_charging_while_away(self):
+        start = datetime(2026, 12, 7, 12, tzinfo=TZ)
+        rows = [dict(ts=stamp(start) + 900*i, p50=.40, p10=.40, p90=.40, source='published')
+                for i in range(48)]
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00', 'RESERVE_SOC': '20'}
+        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=4):
+            result = car_plan(rows, start, reading={'soc': 18, 'stale': False})
+        self.assertIn('remaining commute plus reserve', result['status'])
+        self.assertNotIn('sessions', result)
+
+    def test_reading_predating_an_elapsed_trip_requires_refresh(self):
+        at = datetime(2026, 12, 7, 9, tzinfo=TZ)
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00'}
+        with patch.dict(os.environ, settings):
+            result = car_plan([], at, reading={'soc': 40, 'stale': False, 'updated': stamp(at-timedelta(hours=2))})
+        self.assertIn('before a scheduled trip', result['status'])
+        self.assertNotIn('sessions', result)
 
     def test_price_ranges_use_observed_prices_and_recent_estimates(self):
         # Amsterdam is on the next date while UTC is still Sunday.

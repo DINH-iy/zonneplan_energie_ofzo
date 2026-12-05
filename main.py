@@ -90,6 +90,13 @@ def tick(at=None):
         # Record the attempt first, so repeated internal errors do not hammer APIs.
         set_state('daily_attempt', dict(day=day, at=stamp(at), complete=False))
         daily_job(at, summarize=due)
+    # Compare before day-ahead publication when possible. Basis usually covers tomorrow,
+    # and a late catch-up would only compare its published rates with our estimates.
+    if (11, 30) <= (dt.hour, dt.minute) < (12, 0):
+        from external_benchmark import fetch_benchmark
+        from predict import benchmark_prices
+
+        fetch_benchmark(at, own_prices=benchmark_prices)
     from notify import advice_rows, cheap_alert, flush, weekly
     rows = advice_rows(at)
     cheap_alert(rows, at)

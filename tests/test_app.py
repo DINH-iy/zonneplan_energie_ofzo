@@ -188,6 +188,36 @@ class AppTests(unittest.TestCase):
         self.assertLess(bundle['center'],1)
         self.assertFalse(bundle['models'])
 
+    def test_external_benchmark_snapshots_only_full_unpublished_hours(self):
+        from predict import benchmark_prices
+
+        at = self.at.replace(hour=11)
+        first = quarters(at.date() + timedelta(days=1))[0]
+        rows = [dict(ts=first + i*900, p50=.20 + .01*i) for i in range(8)]
+        with db() as c:
+            c.execute('INSERT INTO prices VALUES(?,?,?)', (first + 900, .29, stamp(at)))
+        bundle = {'issued': stamp(at) - 1}
+        with patch('predict.load_model', return_value=bundle), patch('predict.forecast', return_value=rows):
+            hours = benchmark_prices(at)
+        self.assertEqual(list(hours), [first + 3600])
+        self.assertAlmostEqual(hours[first + 3600], .255)
+        with db() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM forecasts').fetchone()[0], 0)
+
+    def test_external_benchmark_is_due_before_day_ahead_prices(self):
+        from main import tick
+        from predict import benchmark_prices
+
+        at = self.at.replace(hour=11, minute=30)
+        with patch('main.daily_job'), patch('notify.advice_rows', return_value=[]), \
+                patch('notify.cheap_alert'), patch('notify.flush'), \
+                patch('external_benchmark.fetch_benchmark') as benchmark, \
+                patch.dict(os.environ, {'NOTIFICATION_CHANNEL': 'off'}):
+            tick(at - timedelta(minutes=1))
+            tick(at)
+            tick(at + timedelta(minutes=30))
+        benchmark.assert_called_once_with(at, own_prices=benchmark_prices)
+
     def test_fourteen_day_gate_retains_better_incumbent(self):
         self.seed(30)
         bundle=train.train(self.at)

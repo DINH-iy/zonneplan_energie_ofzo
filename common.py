@@ -90,6 +90,12 @@ def init_db():
         CREATE TABLE IF NOT EXISTS training_price_archive(
           ts INTEGER PRIMARY KEY, price REAL NOT NULL, imported INTEGER NOT NULL,
           source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS external_benchmark_runs(
+          day TEXT PRIMARY KEY, attempted INTEGER NOT NULL, issued INTEGER, status TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS external_benchmark_prices(
+          day TEXT NOT NULL, ts INTEGER NOT NULL, market REAL NOT NULL, provider_all_in REAL NOT NULL,
+          is_forecast INTEGER NOT NULL CHECK(is_forecast IN (0,1)), own_all_in REAL,
+          PRIMARY KEY(day,ts));
         CREATE TABLE IF NOT EXISTS weather(
           issued INTEGER NOT NULL, ts INTEGER NOT NULL, temperature REAL, wind REAL,
           solar REAL, cloud REAL, PRIMARY KEY(issued,ts));

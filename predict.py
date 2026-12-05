@@ -1,7 +1,9 @@
 """Save both blind model forecasts (for scoring) and published-price advice."""
 import json
 import os
+from collections import defaultdict
 from datetime import timedelta
+from statistics import mean
 
 from common import DATA, TZ, db, midnight, now, stamp
 from model import forecast, load_history, load_market_weather, load_price_archive, training_prices
@@ -47,3 +49,27 @@ def latest():
         return json.loads((DATA / 'forecast.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
+
+
+def benchmark_prices(at):
+    """Freeze a same-time retail forecast at hourly resolution for the external check."""
+    try:
+        bundle = load_model()
+    except FileNotFoundError:
+        return {}
+    issued = stamp(at)
+    if bundle.get('issued', issued) > issued:
+        return {}
+    day = at.astimezone(TZ).date() + timedelta(days=1)
+    official, weather = load_history(issued)
+    first = stamp(midnight(day))
+    history = training_prices(official, load_price_archive(issued), issued, first)
+    market = load_market_weather(issued, earliest=first) if bundle.get('market_weather') else ()
+    rows = forecast(bundle, history, weather, issued, day, days=2, known=official, market_rows=market)
+    hours = defaultdict(list)
+    for row in rows:
+        ts = row['ts']
+        if ts not in official:
+            hours[ts // 3600 * 3600].append(row['p50'])
+    # Any already published quarter makes that hour unsuitable for a forecast comparison.
+    return {hour: mean(values) for hour, values in hours.items() if len(values) == 4}
