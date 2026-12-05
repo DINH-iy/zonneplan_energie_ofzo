@@ -7,7 +7,7 @@ import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 from threadpoolctl import threadpool_limits
 
-from common import db, local, midnight, quarters, stamp
+from common import day_ahead_cutoff, db, local, midnight, quarters, stamp
 
 FEATURES = ['hour', 'quarter', 'weekday', 'is_weekend', 'month',
             'price_yesterday_same_quarter', 'price_last_week_same_quarter',
@@ -107,9 +107,8 @@ def fit(prices, weather_rows, cutoff, params, quantiles=(0.1, 0.5, 0.9), *, mark
         for ts, p in sorted(eligible.items()):
             day = local(ts).date()
             if day != current_day:
-                # Exclude weather retrieved after the target day began, even if
-                # the provider included that day in a later response.
-                origin = stamp(midnight(day))
+                # Train on weather forecasts available at the normal daily issue time.
+                origin = day_ahead_cutoff(day)
                 weather = weather_map(almere_by_day.get(day, ()), origin)
                 regional = (market_weather_map(market_by_day.get(day, ()), origin)
                             if use_market_weather else None)

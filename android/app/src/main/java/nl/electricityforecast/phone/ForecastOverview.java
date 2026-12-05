@@ -9,9 +9,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.core.view.ViewCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /** A compact list of the Pi's next seven days, using its configured charging-window length. */
 public final class ForecastOverview extends LinearLayout {
@@ -19,6 +21,7 @@ public final class ForecastOverview extends LinearLayout {
     private static final DateTimeFormatter SPOKEN_DATE = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH);
     private final TextView subtitle;
     private final LinearLayout rows;
+    private Consumer<MarketSeries.ForecastDay> daySelected;
 
     public ForecastOverview(Context context) {
         this(context, null);
@@ -32,6 +35,10 @@ public final class ForecastOverview extends LinearLayout {
         subtitle = findViewById(R.id.forecast_window_subtitle);
         rows = findViewById(R.id.forecast_window_rows);
         setVisibility(GONE);
+    }
+
+    void setOnDaySelected(Consumer<MarketSeries.ForecastDay> listener) {
+        daySelected = listener;
     }
 
     void show(MarketSeries series) {
@@ -55,6 +62,11 @@ public final class ForecastOverview extends LinearLayout {
             View row = inflater.inflate(R.layout.forecast_window_row, rows, false);
             ViewCompat.setScreenReaderFocusable(row, true);
             bind(row, day);
+            row.setOnClickListener(clicked -> {
+                if (daySelected != null) daySelected.accept(day);
+            });
+            ViewCompat.replaceAccessibilityAction(row, AccessibilityActionCompat.ACTION_CLICK,
+                    context.getString(R.string.forecast_view_day), (clicked, arguments) -> clicked.performClick());
             rows.addView(row);
         }
         setVisibility(VISIBLE);

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingBottom="20dp">
+        <com.google.android.material.bottomsheet.BottomSheetDragHandleView
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <TextView android:id="@+id/forecast_day_title" style="@style/ForecastHeading"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <TextView android:id="@+id/forecast_day_window" style="@style/ForecastMeta"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" />
+        <nl.electricityforecast.phone.PriceChartView android:id="@+id/forecast_day_chart"
+            android:layout_width="match_parent" android:layout_height="216dp" android:layout_marginTop="12dp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="4dp">
+            <TextView android:id="@+id/forecast_day_published" style="@style/ForecastMeta"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="14dp"
+                android:text="@string/chart_published" android:textColor="@color/forecast_orange" />
+            <TextView android:id="@+id/forecast_day_estimated" style="@style/ForecastMeta"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/chart_estimated" android:textColor="@color/forecast_estimate" />
+        </LinearLayout>
+        <TextView android:id="@+id/forecast_day_selection" style="@style/ForecastBody"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:accessibilityLiveRegion="polite" />
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

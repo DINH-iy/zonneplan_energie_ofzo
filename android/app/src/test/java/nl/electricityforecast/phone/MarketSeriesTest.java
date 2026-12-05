@@ -46,6 +46,39 @@ public class MarketSeriesTest {
         assertEquals((0.10 + 11 * 0.25) / 12, window.high, 1e-10);
     }
 
+    @Test public void preservesBothRepeatedHoursAndGapsInCachedDayDetail() throws Exception {
+        LocalDate day = LocalDate.of(2026, 10, 25);
+        long start = day.atStartOfDay(MarketSeries.AMSTERDAM).toEpochSecond();
+        JSONArray prices = new JSONArray()
+                .put(price(start + 8 * 900, 0.21, 0.26, 0.30, "estimated"))
+                .put(price(start + 12 * 900, 0.10, 0.20, 0.29, "estimated"))
+                .put(price(start + 13 * 900, 0.23, 0.23, 0.23, "published"));
+
+        MarketSeries forecast = weekly(day, prices, 1);
+        MarketSeries.ForecastDay firstDay = forecast.forecastDays.get(0);
+        MarketSeries detail = firstDay.detail;
+        assertEquals("Sun 25 Oct", detail.heading);
+        assertFalse(detail.daily);
+        assertTrue(detail.forecastDays.isEmpty());
+        assertEquals(100, detail.samples.size());
+        assertEquals(96, forecast.forecastDays.get(1).detail.samples.size());
+        for (int quarter = 0; quarter < detail.samples.size(); quarter++) {
+            assertEquals(start + quarter * 900, detail.samples.get(quarter).epochSeconds);
+        }
+        assertEquals(0.21, detail.samples.get(8).low, 1e-10);
+        assertEquals(0.30, detail.samples.get(8).high, 1e-10);
+        assertEquals(0.10, detail.samples.get(12).low, 1e-10);
+        assertEquals(0.29, detail.samples.get(12).high, 1e-10);
+        assertTrue(Double.isNaN(detail.samples.get(9).price));
+        assertTrue(detail.hasPublished && detail.hasEstimated);
+        assertEquals("0.200", detail.minimum());
+        assertEquals("0.230", detail.average());
+        assertEquals("0.260", detail.maximum());
+        assertEquals(Long.valueOf(firstDay.window.start), detail.windowStart());
+        assertEquals(Long.valueOf(firstDay.window.end), detail.windowEnd());
+        assertEquals("02:00 CET–02:15 CET", firstDay.window.timeLabel());
+    }
+
     @Test public void leavesGapsAndDoesNotJoinWindowsAcrossCalendarDays() throws Exception {
         LocalDate day = LocalDate.of(2026, 12, 7);
         JSONArray prices = new JSONArray();

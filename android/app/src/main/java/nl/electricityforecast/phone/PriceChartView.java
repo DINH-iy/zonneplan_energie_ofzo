@@ -72,6 +72,7 @@ public final class PriceChartView extends View {
     private SelectionListener selectionListener;
     private LocalDate firstDay;
     private boolean daily;
+    private boolean showSelectionDate = true;
     private double axisStart;
     private double axisEnd;
     private double floor;
@@ -103,6 +104,20 @@ public final class PriceChartView extends View {
     public void setOnSelectionChangedListener(SelectionListener listener) {
         selectionListener = listener;
         publishSelection();
+    }
+
+    void hideSelectionDate() {
+        showSelectionDate = false;
+        publishSelection();
+    }
+
+    void selectQuarter(long timestamp) {
+        for (int i = 0; i < samples.size(); i++) {
+            if (samples.get(i).epochSeconds == timestamp) {
+                select(i);
+                return;
+            }
+        }
     }
 
     public void setData(List<Sample> prices, boolean daily, Long windowStartEpochSeconds,
@@ -392,25 +407,37 @@ public final class PriceChartView extends View {
 
     private String describe(Sample sample) {
         long start = sample.epochSeconds;
-        String date = DETAIL_DAY.format(day(start));
+        String date = showSelectionDate ? DETAIL_DAY.format(day(start)) : "";
         if (!daily) {
             ZonedDateTime from = Instant.ofEpochSecond(start).atZone(AMSTERDAM);
             ZonedDateTime to = from.plusMinutes(15);
             String fromLabel = from.getOffset().equals(to.getOffset()) ? HOUR.format(from) : DETAIL_TIME.format(from);
-            date += " · " + fromLabel + "–" + DETAIL_TIME.format(to);
+            String range = fromLabel + "–" + DETAIL_TIME.format(to);
+            date = date.isEmpty() ? range : date + " · " + range;
         }
         if (!Double.isFinite(sample.price)) return date + "\nNo price data.";
+        if (!daily && showRange(sample)) {
+            return date + "\n" + priceRangeText(sample.low, sample.high) + " · Estimated range"
+                    + "\n" + priceText(sample.price) + " · Typical";
+        }
         String text = date + "\n" + priceText(sample.price) + (daily ? " average" : "")
                 + (sample.published ? " · Published" : " · Estimated");
         if (showRange(sample)) {
-            text += "\n" + (daily ? "Low to high " : "p10–p90 ")
-                    + priceText(sample.low) + " to " + priceText(sample.high);
+            text += "\n" + priceRangeText(sample.low, sample.high) + " · Low to high";
         }
         return text;
     }
 
     private static String priceText(double value) {
-        return String.format(Locale.ENGLISH, "%s€%.3f/kWh", value < 0 ? "−" : "", Math.abs(value));
+        return money(value) + "/kWh";
+    }
+
+    private static String priceRangeText(double low, double high) {
+        return money(low) + "–" + money(high) + "/kWh";
+    }
+
+    private static String money(double value) {
+        return String.format(Locale.ENGLISH, "%s€%.3f", value < 0 ? "−" : "", Math.abs(value));
     }
 
     private boolean showRange(Sample sample) {

@@ -5,7 +5,8 @@ import signal
 import threading
 from datetime import datetime, timedelta
 
-from common import TZ, db, get_state, init_db, local, notification_channel, now, set_state, setup_logging, stamp
+from common import (DAILY_FORECAST_TIME, TZ, db, get_state, init_db, local, notification_channel, now,
+                    set_state, setup_logging, stamp)
 
 log = logging.getLogger(__name__)
 STOP = threading.Event()
@@ -81,9 +82,9 @@ def tick(at=None):
     day = dt.date().isoformat()
     # Run immediately on a new install; thereafter catch up after 15:30 on boot.
     previous = get_state('daily_attempt')
-    due = (dt.hour, dt.minute) >= (15, 30)
+    due = (dt.hour, dt.minute) >= DAILY_FORECAST_TIME
     early_boot = previous and (datetime.fromtimestamp(previous['at'], TZ).hour,
-                              datetime.fromtimestamp(previous['at'], TZ).minute) < (15,30)
+                              datetime.fromtimestamp(previous['at'], TZ).minute) < DAILY_FORECAST_TIME
     if previous is None or (due and (previous['day'] != day or early_boot)) or (
             previous and due and not previous['complete'] and stamp(at)-previous['at']>=3600):
         # Record the attempt first, so repeated internal errors do not hammer APIs.
@@ -208,7 +209,7 @@ def main():
     if args.once:
         at = now()
         dt = at.astimezone(TZ)
-        daily_job(at, summarize=(dt.hour, dt.minute) >= (15, 30))
+        daily_job(at, summarize=(dt.hour, dt.minute) >= DAILY_FORECAST_TIME)
         return
     for name in ['SIGTERM','SIGINT']:
         signal.signal(getattr(signal,name), lambda *_: STOP.set())

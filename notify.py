@@ -158,9 +158,9 @@ def format_daily(rows, at, *, include_car=True):
                   f"**Most expensive hour** {window_time(expensive)} at €{expensive['p50']:.3f}/kWh"])
     if not cheap['published']:
         lines.append(f"Estimated cheapest window range: €{cheap['p10']:.3f}–€{cheap['p90']:.3f}/kWh.")
-    error = accuracy(1, at)
+    error = accuracy(1, at, include_today=True)
     if error is not None:
-        lines.append(f'Yesterday’s next-day forecast missed by €{error:.3f}/kWh on average.')
+        lines.append(f'Yesterday’s forecast for today missed by €{error:.3f}/kWh on average.')
     if include_car:
         lines.extend(['', car_message(rows, at)])
     if notification_channel() == 'discord' and feedback_enabled():
@@ -180,7 +180,8 @@ def daily(rows, at=None):
         with db() as c:
             if c.execute('SELECT 1 FROM whatsapp_outbox WHERE key=?', (key,)).fetchone():
                 return
-        variables = daily_variables(rows, at, car_message(rows, at), next_day_mae=accuracy(1, at))
+        variables = daily_variables(rows, at, car_message(rows, at),
+                                    next_day_mae=accuracy(1, at, include_today=True))
         queue(key, at, expires, template='daily', variables=variables)
     elif channel == 'discord':
         enqueue(key, format_daily(rows, at), expires, at)

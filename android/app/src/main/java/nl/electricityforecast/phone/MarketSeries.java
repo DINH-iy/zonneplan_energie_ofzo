@@ -63,55 +63,52 @@ final class MarketSeries {
                     published ? null : number(row, "p90"), published));
         }
 
-        int publishedQuarters = 0;
         for (int day = 0; day < days; day++) {
             LocalDate date = start.plusDays(day);
             long dayStart = date.atStartOfDay(AMSTERDAM).toEpochSecond();
             long dayEnd = date.plusDays(1).atStartOfDay(AMSTERDAM).toEpochSecond();
-            List<Sample> dayQuarters = new ArrayList<>();
-            Values prices = new Values();
-            boolean published = true;
+            MarketSeries detail = result.daily ? new MarketSeries(heading(date, 1), false) : result;
+            detail.chargeQuarters = result.chargeQuarters;
             for (long ts = dayStart; ts < dayEnd; ts += QUARTER_SECONDS) {
                 Sample sample = quarters.get(ts);
                 if (sample != null) {
-                    prices.add(sample.price, sample.price, sample.price, 1);
-                    if (sample.published) publishedQuarters++;
-                    else published = false;
+                    detail.values.add(sample.price, sample.price, sample.price, 1);
+                    detail.hasPublished |= sample.published;
+                    detail.hasEstimated |= !sample.published;
                 }
-                dayQuarters.add(sample == null ? missing(ts) : sample);
+                detail.samples.add(sample == null ? missing(ts) : sample);
             }
-            ChargeWindow best = cheapestWindow(dayQuarters, result.chargeQuarters);
-            if (result.daily) {
-                result.forecastDays.add(new ForecastDay(date, best));
-                // Show complete-day summaries only, while retaining available quarters in the count.
-                long ts = date.atStartOfDay(AMSTERDAM).toEpochSecond();
-                if (prices.count == (dayEnd - dayStart) / QUARTER_SECONDS) {
-                    result.samples.add(new Sample(ts, prices.mean(), prices.min, prices.max, published));
-                    result.values.add(prices.mean(), prices.min, prices.max, prices.count);
-                } else {
-                    result.samples.add(missing(ts));
-                }
+            detail.window = cheapestWindow(detail.samples, result.chargeQuarters);
+            detail.setPriceNote(detail.values.count, detail.samples.size());
+            if (!result.daily) return detail;
+
+            result.forecastDays.add(new ForecastDay(date, detail));
+            result.hasPublished |= detail.hasPublished;
+            result.hasEstimated |= detail.hasEstimated;
+            // Weekly bars summarize full days. The tapped day still shows every available quarter.
+            Values prices = detail.values;
+            if (prices.count == detail.samples.size()) {
+                result.samples.add(new Sample(dayStart, prices.mean(), prices.min, prices.max, !detail.hasEstimated));
+                result.values.add(prices.mean(), prices.min, prices.max, prices.count);
             } else {
-                result.samples.addAll(dayQuarters);
-                result.window = best;
-                if (prices.count > 0) result.values.add(prices.mean(), prices.min, prices.max, prices.count);
+                result.samples.add(missing(dayStart));
             }
         }
 
-        int expected = (int) ((until - from) / QUARTER_SECONDS);
-        int available = quarters.size();
-        result.hasPublished = publishedQuarters > 0;
-        result.hasEstimated = available > publishedQuarters;
-        if (available == 0) {
-            result.note = "No prices yet.";
-        } else {
-            result.note = available < expected ? available + "/" + expected + " quarters" : "";
-            if (!result.daily && result.window != null) {
-                String lowPriceWindow = result.window.timeLabel() + " · €" + amount(result.window.mean) + "/kWh";
-                result.note = result.note.isEmpty() ? lowPriceWindow : result.note + "\n" + lowPriceWindow;
-            }
-        }
+        result.setPriceNote(quarters.size(), (int) ((until - from) / QUARTER_SECONDS));
         return result;
+    }
+
+    private void setPriceNote(int available, int expected) {
+        if (available == 0) {
+            note = "No prices yet.";
+            return;
+        }
+        note = available < expected ? available + "/" + expected + " quarters" : "";
+        if (window != null) {
+            String lowPriceWindow = window.timeLabel() + " · €" + amount(window.mean) + "/kWh";
+            note = note.isEmpty() ? lowPriceWindow : note + "\n" + lowPriceWindow;
+        }
     }
 
     static MarketSeries history(JSONObject json, LocalDate endExclusive, int days) throws JSONException {
@@ -228,10 +225,12 @@ final class MarketSeries {
     static final class ForecastDay {
         final LocalDate date;
         final ChargeWindow window;
+        final MarketSeries detail;
 
-        ForecastDay(LocalDate date, ChargeWindow window) {
+        ForecastDay(LocalDate date, MarketSeries detail) {
             this.date = date;
-            this.window = window;
+            this.detail = detail;
+            this.window = detail.window;
         }
     }
 

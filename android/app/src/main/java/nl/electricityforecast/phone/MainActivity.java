@@ -24,6 +24,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButtonToggleGroup;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.IOException;
@@ -105,6 +106,7 @@ public final class MainActivity extends AppCompatActivity {
         enableNotifications.setOnClickListener(view -> enableNotifications());
         chart = findViewById(R.id.price_chart);
         outlook = findViewById(R.id.weekly_outlook);
+        outlook.setOnDaySelected(this::openForecastDay);
         viewTabs = findViewById(R.id.view_tabs);
         periodTabs = findViewById(R.id.period_tabs);
         chart.setOnSelectionChangedListener((sample, information) ->
@@ -263,6 +265,30 @@ public final class MainActivity extends AppCompatActivity {
         outlook.show(!trends && pricePeriod == 2 ? series : null);
         if (series == null) chart.setData(Collections.emptyList(), false, null, null);
         else chart.setData(series.samples, series.daily, series.windowStart(), series.windowEnd());
+    }
+
+    private void openForecastDay(MarketSeries.ForecastDay day) {
+        MarketSeries detail = day.detail;
+        BottomSheetDialog dialog = new BottomSheetDialog(this);
+        dialog.setTitle(detail.heading);
+        View sheet = getLayoutInflater().inflate(R.layout.forecast_day_detail, null);
+        androidx.core.view.ViewCompat.setAccessibilityPaneTitle(sheet, detail.heading);
+        ((TextView) sheet.findViewById(R.id.forecast_day_title)).setText(detail.heading);
+        TextView window = sheet.findViewById(R.id.forecast_day_window);
+        window.setVisibility(day.window == null ? View.GONE : View.VISIBLE);
+        if (day.window != null) {
+            window.setText(getString(R.string.forecast_day_window, day.window.timeLabel()));
+        }
+        sheet.findViewById(R.id.forecast_day_published).setVisibility(detail.hasPublished ? View.VISIBLE : View.GONE);
+        sheet.findViewById(R.id.forecast_day_estimated).setVisibility(detail.hasEstimated ? View.VISIBLE : View.GONE);
+        TextView selected = sheet.findViewById(R.id.forecast_day_selection);
+        PriceChartView chart = sheet.findViewById(R.id.forecast_day_chart);
+        chart.hideSelectionDate();
+        chart.setOnSelectionChangedListener((sample, information) -> selected.setText(information));
+        chart.setData(detail.samples, false, detail.windowStart(), detail.windowEnd());
+        if (day.window != null) chart.selectQuarter(day.window.start);
+        dialog.setContentView(sheet);
+        dialog.show();
     }
 
     private static final class CachedSeries {

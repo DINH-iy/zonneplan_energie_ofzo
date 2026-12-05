@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import common
 import train
-from common import TZ, db, get_state, init_db, local, midnight, quarters, stamp
+from common import TZ, day_ahead_cutoff, db, get_state, init_db, local, midnight, quarters, stamp
 from fetch import parse_prices
 from model import fit, forecast
 from notify import cheap_alert, daily, window
@@ -107,6 +107,28 @@ class AppTests(unittest.TestCase):
         with db() as c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM scores').fetchone()[0],1)
 
+    def test_daily_error_scores_yesterdays_forecast_for_today(self):
+        from notify import format_daily
+
+        self.seed(3)
+        today = self.at.date()
+        earlier = day_ahead_cutoff(today) - 60
+        latest = day_ahead_cutoff(today)
+        times = quarters(today)
+        for issued, error in ((earlier, .08), (latest, .03)):
+            with db() as c:
+                actual = c.execute('SELECT ts,price FROM prices WHERE ts>=? AND ts<?',
+                                   (times[0], times[-1]+900)).fetchall()
+                c.executemany('INSERT INTO forecasts VALUES(?,?,?,?,?,?)',
+                              [(issued, ts, p-.1, p+error, p+.1, 'baseline') for ts, p in actual])
+            score(self.at)
+        self.assertAlmostEqual(accuracy(1, self.at, include_today=True), .03)
+        self.assertIsNone(accuracy(1, self.at))
+        tomorrow = quarters(today + timedelta(days=1))
+        rows = [dict(ts=ts, p10=.2, p50=.2, p90=.2, source='published') for ts in tomorrow]
+        self.assertIn('Yesterday’s forecast for today missed by €0.030/kWh',
+                      format_daily(rows, self.at, include_car=False))
+
     def test_quality_checks_live_estimates_and_pairs_with_as_of_baseline(self):
         from score import forecast_quality
         self.seed(12)
@@ -178,6 +200,26 @@ class AppTests(unittest.TestCase):
         self.assertEqual(comparison['selected'],'incumbent retained')
         self.assertFalse(bundle['models'])
 
+    def test_backtest_replays_scheduled_published_lags_and_scores_estimates(self):
+        day = self.at.date()
+        origin = day_ahead_cutoff(day)
+        first, late = quarters(day)[:2]
+        following = quarters(day + timedelta(days=1))[0]
+        previous = quarters(day - timedelta(days=1))[-1]
+        prices = {ts: .20 for offset in range(1, 17) for ts in quarters(day - timedelta(days=offset))}
+        prices.update({first: .4, late: .6, following: .5})
+        seen = dict.fromkeys(prices, origin - 1)
+        seen.update({first: origin, late: origin + 1, following: origin + 2, previous: origin + 1})
+        predicted = [dict(ts=first, p50=9), dict(ts=late, p50=.4), dict(ts=following, p50=.4)]
+        with patch('train.fit', return_value={}) as fit_trial, \
+                patch('train.forecast', side_effect=(predicted, [])) as forecast_trial:
+            error = train.backtest(None, prices, [], seen, [day, day + timedelta(days=1)])
+        self.assertAlmostEqual(error, .15)
+        self.assertNotIn(previous, fit_trial.call_args_list[0].args[0])
+        call = forecast_trial.call_args_list[0]
+        self.assertEqual(local(call.args[3]).strftime('%H:%M:%S'), '15:30:59')
+        self.assertEqual(call.kwargs['known'], {first: .4})
+
     def test_forecast_saves_separate_published_and_blind_series(self):
         self.seed(3)
         import predict
@@ -214,7 +256,7 @@ class AppTests(unittest.TestCase):
         price_rows, weather_rows = [], []
         for offset in range(31, -1, -1):
             day = self.at.date()-timedelta(days=offset)
-            issued = stamp(midnight(day))-8*3600
+            issued = day_ahead_cutoff(day)-20
             hours = sorted({ts // 3600 * 3600 for ts in quarters(day)})
             for hour in hours:
                 # The synthetic price reacts to an irregular solar signal, so

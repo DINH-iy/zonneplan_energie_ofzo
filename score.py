@@ -15,7 +15,7 @@ def score(at=None):
     with db() as c:
         # Score missed days after an outage, too. Never score published-price rows.
         days = {local(r[0]).date() for r in c.execute('SELECT ts FROM prices')
-                if local(r[0]).date() < today}
+                if local(r[0]).date() <= today}
         for day in sorted(days):
             expected = quarters(day)
             actual = {r['ts']: r['price'] for r in c.execute(
@@ -37,15 +37,19 @@ def score(at=None):
                 continue
             mae = sum(abs(r['p50']-actual[r['ts']]) for r in predicted) / len(predicted)
             coverage = sum(r['p10'] <= actual[r['ts']] <= r['p90'] for r in predicted) / len(predicted)
-            c.execute('INSERT OR REPLACE INTO scores VALUES(?,?,?,?,?)',
+            c.execute('''INSERT INTO scores VALUES(?,?,?,?,?) ON CONFLICT(day,issued) DO UPDATE SET
+                         mae=excluded.mae,samples=excluded.samples,coverage=excluded.coverage
+                         WHERE scores.mae<>excluded.mae OR scores.samples<>excluded.samples
+                            OR scores.coverage<>excluded.coverage''',
                       (day.isoformat(), issued, mae, len(predicted), coverage))
 
 
-def accuracy(days=7, at=None):
+def accuracy(days=7, at=None, *, include_today=False):
     at = at or now()
-    end = at.astimezone(TZ).date()
+    end = at.astimezone(TZ).date() + timedelta(days=int(include_today))
     with db() as c:
-        rows = c.execute('SELECT mae,samples FROM scores WHERE day>=? AND day<?',
+        rows = c.execute('''SELECT mae,samples FROM scores WHERE day>=? AND day<?
+                            AND issued=(SELECT MAX(issued) FROM scores AS other WHERE other.day=scores.day)''',
                          ((end-timedelta(days=days)).isoformat(), end.isoformat())).fetchall()
     count = sum(r['samples'] for r in rows)
     return sum(r['mae'] * r['samples'] for r in rows) / count if count else None

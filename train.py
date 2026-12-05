@@ -3,11 +3,11 @@ import logging
 import math
 import os
 import pickle
+from collections import defaultdict
 from datetime import timedelta
+from statistics import mean
 
-import numpy as np
-
-from common import DATA, TZ, db, get_state, local, midnight, now, quarters, set_state, stamp
+from common import DATA, TZ, day_ahead_cutoff, db, get_state, local, midnight, now, quarters, set_state, stamp
 from model import (fit, forecast, load_history, load_market_weather, market_weather_map,
                    weather_by_day)
 
@@ -16,19 +16,26 @@ MODEL_PATH = DATA / 'model.pkl'
 
 
 def backtest(params, prices, weather, seen, days, *, market_rows=()):
-    errors = []
+    errors = defaultdict(list)
+    end = stamp(midnight(days[-1] + timedelta(days=1)))
     for day in days:
-        cutoff = stamp(midnight(day))
-        # first_seen protects against backfilled data that did not exist then.
-        prefix = {ts: p for ts, p in prices.items() if ts < cutoff and seen[ts] <= cutoff}
+        origin = day_ahead_cutoff(day)
+        delivery_start = stamp(midnight(day))
+        # Training targets stop before delivery, and must have been collected by issue time.
+        prefix = {ts: p for ts, p in prices.items() if ts < delivery_start and seen[ts] <= origin}
         if len(prefix) < 14 * 96:
             continue
-        bundle = fit(prefix, weather, cutoff, params, quantiles=(0.5,), market_rows=market_rows)
-        # Evaluate the available 1–7 day horizon at each rolling origin.
-        predicted = forecast(bundle, prefix, weather, cutoff, day, market_rows=market_rows)
-        errors.extend(abs(r['p50'] - prices[r['ts']]) for r in predicted
-                      if r['ts'] in prices and local(r['ts']).date() <= days[-1])
-    return float(np.mean(errors)) if errors else None
+        bundle = fit(prefix, weather, delivery_start, params, quantiles=(0.5,), market_rows=market_rows)
+        published = {ts: p for ts, p in prices.items() if delivery_start <= ts < end and seen[ts] <= origin}
+        # Replay the planner's use of published prices as lags, then score only estimates.
+        predicted = forecast(bundle, prefix, weather, origin, day, known=published, market_rows=market_rows)
+        for row in predicted:
+            ts = row['ts']
+            if ts < end and ts in prices and ts not in published:
+                lead = (local(ts).date() - day).days
+                errors[lead].append(abs(row['p50'] - prices[ts]))
+    # Later leads have fewer complete validation slices. Give each available lead equal weight.
+    return mean(mean(lead_errors) for lead_errors in errors.values()) if errors else None
 
 
 def market_weather_ready(market_rows, prices, seen, validation_days):
@@ -38,12 +45,12 @@ def market_weather_ready(market_rows, prices, seen, validation_days):
     grouped = weather_by_day(market_rows)
     complete = set()
     for day in earlier + validation_days:
-        hours = market_weather_map(grouped.get(day, ()), stamp(midnight(day)))
+        hours = market_weather_map(grouped.get(day, ()), day_ahead_cutoff(day))
         expected = {ts // 3600 * 3600 for ts in quarters(day)}
         if expected.issubset(hours) and all(math.isfinite(value) for hour in expected
                                           for value in hours[hour]):
             complete.add(day)
-    first_cutoff = stamp(midnight(first))
+    first_cutoff = day_ahead_cutoff(first)
     # Each first-fold training day needs actual prices already collected by then.
     training_days = sum(day in complete and all(ts in prices and seen[ts] <= first_cutoff
                                                 for ts in quarters(day)) for day in earlier)
@@ -63,8 +70,9 @@ def train(at=None):
     # Alternate two modest tree shapes; keep the incumbent on ties.
     candidate = {'max_leaf_nodes': 15 if not champion or champion.get('max_leaf_nodes') == 31 else 31,
                  'l2_regularization': 1.0}
-    first_cutoff = stamp(midnight(days[0]))
-    enough = sum(ts < first_cutoff and seen[ts] <= first_cutoff for ts in prices) >= 14 * 96
+    first_cutoff = day_ahead_cutoff(days[0])
+    first_delivery = stamp(midnight(days[0]))
+    enough = sum(ts < first_delivery and seen[ts] <= first_cutoff for ts in prices) >= 14 * 96
     complete = all(set(quarters(d)).issubset(prices) for d in days)
     market_ready = enough and complete and market_weather_ready(market_rows, prices, seen, days)
     incumbent_uses_market = bool(champion and champion.get('market_weather'))

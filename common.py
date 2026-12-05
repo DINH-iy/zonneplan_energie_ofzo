@@ -21,6 +21,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 TZ = ZoneInfo('Europe/Amsterdam')
 UTC = timezone.utc
 STEP = timedelta(minutes=15)
+DAILY_FORECAST_TIME = (15, 30)
 DATA = (ROOT / os.getenv('DATA_DIR', 'data')).resolve()
 LOGS = (ROOT / os.getenv('LOG_DIR', 'logs')).resolve()
 
@@ -41,6 +42,12 @@ def local(ts):
 
 def midnight(day):
     return datetime.combine(day, time.min, TZ).astimezone(UTC)
+
+
+def day_ahead_cutoff(delivery_day):
+    # The scheduled fetch and prediction share their start timestamp, including seconds.
+    run_time = time(*DAILY_FORECAST_TIME, second=59)
+    return stamp(datetime.combine(delivery_day - timedelta(days=1), run_time, TZ))
 
 
 def quarters(day):

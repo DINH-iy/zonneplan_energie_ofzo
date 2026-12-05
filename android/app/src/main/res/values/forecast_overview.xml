@@ -12,4 +12,5 @@
     <string name="forecast_window_published_description">%1$s, %2$s. Published average %3$s per kilowatt-hour.</string>
     <string name="forecast_window_estimated_description">%1$s, %2$s. Estimated average %3$s per kilowatt-hour.</string>
     <string name="forecast_window_range_description">%1$s, %2$s. Estimated range %3$s per kilowatt-hour, averaged across quarters.</string>
+    <string name="forecast_view_day">View quarter-hour prices</string>
 </resources>
