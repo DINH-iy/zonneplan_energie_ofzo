@@ -33,6 +33,7 @@ final class Snapshot {
     final int minutesToFull;
     final boolean stale;
     final boolean refreshing;
+    final boolean chargeTimerAvailable;
     final String window;
     final Instant chargeStarts;
     final Instant chargeEnds;
@@ -64,6 +65,7 @@ final class Snapshot {
         minutesToFull = battery.optInt("minutes_to_full", -1);
         stale = battery.optBoolean("stale", true);
         refreshing = json.optBoolean("refreshing");
+        chargeTimerAvailable = Boolean.TRUE.equals(json.opt("charge_timer_available"));
         window = nullableText(planJson, "window");
         chargeStarts = instant(planJson, "start_at");
         chargeEnds = instant(planJson, "end_at");
@@ -98,6 +100,13 @@ final class Snapshot {
 
     boolean recommendationExpired(Instant now) {
         return window != null && (batteryIsStale(now) || (planExpiresAt != null && !now.isBefore(planExpiresAt)));
+    }
+
+    boolean canApplyChargeTimer(Instant now) {
+        return chargeTimerAvailable && !refreshing && !batteryIsStale(now)
+                && chargeStarts != null && now.isBefore(chargeStarts)
+                && chargeEnds != null && chargeStarts.isBefore(chargeEnds)
+                && planExpiresAt != null && now.isBefore(planExpiresAt);
     }
 
     String chargeWindow(Instant now) {

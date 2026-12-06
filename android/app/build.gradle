@@ -38,8 +38,8 @@ android {
         applicationId appPackage
         minSdk 26
         targetSdk 36
-        versionCode 6
-        versionName '1.4.1'
+        versionCode 7
+        versionName '1.5'
 
         ['firebase_app_id', 'firebase_api_key', 'firebase_project_id', 'firebase_sender_id'].each {
             resValue 'string', it, firebaseValues[it] ?: ''

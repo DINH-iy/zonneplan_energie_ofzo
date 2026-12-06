@@ -18,6 +18,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
@@ -32,6 +33,7 @@ import java.security.GeneralSecurityException;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -53,6 +55,8 @@ public final class MainActivity extends AppCompatActivity {
 
     private MenuItem refresh;
     private Button enableNotifications;
+    private Button applyChargeTimer;
+    private AlertDialog chargeTimerDialog;
     private PriceChartView chart;
     private ForecastOverview outlook;
     private AccuracyPanel accuracy;
@@ -73,6 +77,8 @@ public final class MainActivity extends AppCompatActivity {
     private int accuracyLead = 1;
     private LocalDate accuracyDate;
     private int chartGeneration;
+    private final Runnable chargeTimerListener = this::render;
+    private final Runnable chargeTimerExpiry = this::render;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener =
             (preferences, key) -> render();
 
@@ -113,6 +119,8 @@ public final class MainActivity extends AppCompatActivity {
         });
         enableNotifications = findViewById(R.id.enable_notifications);
         enableNotifications.setOnClickListener(view -> enableNotifications());
+        applyChargeTimer = findViewById(R.id.apply_charge_timer);
+        applyChargeTimer.setOnClickListener(view -> confirmChargeTimer());
         chart = findViewById(R.id.price_chart);
         outlook = findViewById(R.id.weekly_outlook);
         outlook.setOnDaySelected(this::openForecastDay);
@@ -148,6 +156,7 @@ public final class MainActivity extends AppCompatActivity {
         super.onStart();
         started = true;
         Store.preferences(this).registerOnSharedPreferenceChangeListener(listener);
+        ChargeTimerAction.listen(chargeTimerListener);
         SyncJob.request(this, SyncJob.STATUS);
         PushService.sync(this);
         loadChart(false);
@@ -161,6 +170,9 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onStop() {
         started = false;
         cancelChart();
+        ChargeTimerAction.unlisten(chargeTimerListener);
+        applyChargeTimer.removeCallbacks(chargeTimerExpiry);
+        if (chargeTimerDialog != null) chargeTimerDialog.dismiss();
         Store.preferences(this).unregisterOnSharedPreferenceChangeListener(listener);
         super.onStop();
     }
@@ -405,9 +417,58 @@ public final class MainActivity extends AppCompatActivity {
         String bill = window.isEmpty() || snapshot.chargeCost == null || snapshot.chargeEnergy == null ? ""
                 : getString(R.string.charge_bill, snapshot.chargeCost, snapshot.chargeEnergy);
         optionalText(R.id.charge_bill, bill);
+        renderChargeTimer(settings, snapshot, now);
         String pushState = settings == null || !pushConfigured ? ""
                 : preferences.getString(Store.PUSH_MESSAGE, "Connecting push notifications…");
         optionalText(R.id.push_status, pushState);
+    }
+
+    private void renderChargeTimer(ConnectionSettings settings, Snapshot snapshot, Instant now) {
+        applyChargeTimer.removeCallbacks(chargeTimerExpiry);
+        boolean available = settings != null && snapshot != null && snapshot.canApplyChargeTimer(now);
+        applyChargeTimer.setVisibility(available ? View.VISIBLE : View.GONE);
+        applyChargeTimer.setEnabled(available && !ChargeTimerAction.blocked(settings, snapshot));
+        optionalText(R.id.charge_timer_status, ChargeTimerAction.message(this, settings, snapshot));
+        if (started && available) {
+            Instant deadline = snapshot.chargeStarts.isBefore(snapshot.planExpiresAt)
+                    ? snapshot.chargeStarts : snapshot.planExpiresAt;
+            if (snapshot.batteryExpiresAt != null && snapshot.batteryExpiresAt.isBefore(deadline)) {
+                deadline = snapshot.batteryExpiresAt;
+            }
+            long seconds = Math.min(ChronoUnit.SECONDS.between(now, deadline), 86_400L);
+            applyChargeTimer.postDelayed(chargeTimerExpiry, (seconds + 1) * 1_000L);
+        }
+    }
+
+    private void confirmChargeTimer() {
+        ConnectionSettings settings = Store.settings(this);
+        Snapshot selected = Store.snapshot(this);
+        if (settings == null || selected == null || !selected.canApplyChargeTimer(Instant.now())) {
+            render();
+            return;
+        }
+        if (chargeTimerDialog != null || ChargeTimerAction.blocked(settings, selected)) return;
+        chargeTimerDialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.charge_timer_confirm_title)
+                .setMessage(getString(R.string.charge_timer_confirm_text, Snapshot.formatTime(selected.chargeStarts),
+                        Snapshot.formatTime(selected.chargeEnds)))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.charge_timer_confirm, (dialog, button) -> applyChargeTimer(settings, selected))
+                .create();
+        chargeTimerDialog.setOnDismissListener(dialog -> chargeTimerDialog = null);
+        chargeTimerDialog.show();
+    }
+
+    private void applyChargeTimer(ConnectionSettings settings, Snapshot selected) {
+        Snapshot snapshot = Store.snapshot(this);
+        if (!settings.equals(Store.settings(this)) || snapshot == null || !snapshot.canApplyChargeTimer(Instant.now())
+                || !selected.chargeStarts.equals(snapshot.chargeStarts) || !selected.chargeEnds.equals(snapshot.chargeEnds)) {
+            Toast.makeText(this, R.string.charge_timer_changed, Toast.LENGTH_SHORT).show();
+            SyncJob.request(this, SyncJob.STATUS);
+            render();
+            return;
+        }
+        ChargeTimerAction.submit(this, settings, snapshot);
     }
 
     private String chargeFacts(Snapshot snapshot) {

@@ -301,6 +301,85 @@ class PhoneApiTests(unittest.TestCase):
         self.assertAlmostEqual(accuracy['days'][0]['mae'], .01)
         self.assertEqual(phone_api.price_data('/v1/accuracy', 'days=1&lead=2', at)['days'], [])
 
+    def test_phone_charge_timer_reports_local_capability(self):
+        with patch('phone_api.latest', return_value=None), patch('phone_api.charge_timer.configured') as enabled:
+            enabled.return_value = False
+            self.assertIs(self.status.snapshot(self.at)['charge_timer_available'], False)
+            enabled.return_value = True
+            self.assertIs(self.status.snapshot(self.at)['charge_timer_available'], True)
+
+    def test_phone_server_starts_and_signals_charge_timer_cleanup(self):
+        with patch('phone_api.make_server'), patch('phone_api.init_db'), patch('phone_api.logging.basicConfig'), \
+                patch('phone_api.threading.Thread') as thread:
+            self.assertEqual(phone_api.main(), 0)
+        cleanup = thread.call_args.kwargs
+        self.assertIs(cleanup['target'], phone_api.charge_timer.cleanup_loop)
+        self.assertTrue(cleanup['daemon'])
+        self.assertTrue(cleanup['args'][0].is_set())
+        thread.return_value.start.assert_called_once()
+
+    def test_charge_timer_requires_current_exact_window_and_reports_provider_status(self):
+        token = secrets.token_urlsafe(32)
+        start, end = self.at + timedelta(hours=2), self.at + timedelta(hours=3)
+        window = {'start_at': phone_api.iso_utc(start), 'end_at': phone_api.iso_utc(end)}
+        payload = json.dumps(window)
+        plan = dict(window, valid_until=phone_api.iso_utc(end))
+        headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}
+        with phone_api.make_server(token, port=0, status=self.status) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                def request(body=payload, *, request_headers=headers, method='POST'):
+                    connection = HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        connection.request(method, '/v1/charge-timer', body=body, headers=request_headers)
+                        response = connection.getresponse()
+                        return response.status, json.load(response)
+                    finally:
+                        connection.close()
+
+                with patch('phone_api.now', return_value=self.at), \
+                        patch.object(self.status, 'snapshot', return_value={'plan': plan}), \
+                        patch('phone_api.charge_timer.configured', return_value=False) as enabled, \
+                        patch('phone_api.charge_timer.apply_window') as apply:
+                    self.assertEqual(request(body=None, request_headers={})[0], 401)
+                    self.assertEqual(request(request_headers={'Authorization': f'Bearer {token}'})[0], 415)
+                    self.assertEqual(request(body=None, method='GET')[0], 400)
+                    malformed = (json.dumps(dict(window, vin='secret')), payload[:-1] + ', "start_at": "duplicate"}',
+                                 payload.replace('Z', '+00:00'), json.dumps(dict(window, end_at=window['start_at'])),
+                                 '{', b'\xff')
+                    for body in malformed:
+                        self.assertEqual(request(body)[0], 400)
+                    self.assertEqual(request(body=None, request_headers=dict(headers, **{'Content-Length': '257'}))[0], 413)
+                    self.assertEqual(request()[0], 503)
+                    apply.assert_not_called()
+
+                    enabled.return_value = True
+                    different = dict(window, end_at=phone_api.iso_utc(end + timedelta(minutes=15)))
+                    self.assertEqual(request(json.dumps(different))[0], 409)
+                    with patch.dict(plan, {'valid_until': phone_api.iso_utc(self.at)}):
+                        self.assertEqual(request()[0], 409)
+                    with patch('phone_api.now', side_effect=(self.at, start)):
+                        self.assertEqual(request()[0], 409)
+                    with server.charge_timer_lock:
+                        self.assertEqual(request()[0], 409)
+                    apply.assert_not_called()
+
+                    for status, code in [('verified', 200), ('already_saved', 200), ('unverified', 200),
+                                         ('conflict', 409), ('unavailable', 503)]:
+                        apply.return_value = {'status': status, 'message': 'Safe result', 'private': 'hidden'}
+                        self.assertEqual(request(), (code, {'status': status, 'message': 'Safe result'}))
+                        apply.assert_called_with(start, end, self.at)
+
+                    apply.side_effect = RuntimeError('sensitive provider text')
+                    with self.assertLogs('phone_api', level='WARNING') as logs:
+                        status, result = request()
+                    self.assertEqual((status, result['status']), (200, 'unverified'))
+                    self.assertNotIn('sensitive provider text', '\n'.join(logs.output) + str(result))
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+
     def test_loopback_endpoints_require_bearer_and_validate_device_token(self):
         token = secrets.token_urlsafe(32)
         with self.assertRaises(ValueError):

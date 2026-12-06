@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="charge_timer_apply">Apply next window</string>
+    <string name="charge_timer_confirm_title">Apply Polestar charge timer?</string>
+    <string name="charge_timer_confirm_text">Start %1$s\nEnd %2$s\n\nThe car saves this as a repeating AC timer. The Pi will try to restore your previous timer afterward. If it cannot reach the car, the timer can repeat.</string>
+    <string name="charge_timer_confirm">Apply timer</string>
+    <string name="charge_timer_saving">Applying Polestar timer…</string>
+    <string name="charge_timer_verified">Timer saved and verified.</string>
+    <string name="charge_timer_already_saved">This window was already saved.</string>
+    <string name="charge_timer_unverified">Could not verify the timer. Check the Polestar app before trying again.</string>
+    <string name="charge_timer_conflict">The plan changed or a timer already exists. Review the current plan in the app.</string>
+    <string name="charge_timer_unavailable">Charging timer controls are unavailable on the Pi.</string>
+    <string name="charge_timer_denied">The Pi rejected the request. Check the connection in Settings.</string>
+    <string name="charge_timer_changed">The charge window changed. Review the latest plan.</string>
+</resources>

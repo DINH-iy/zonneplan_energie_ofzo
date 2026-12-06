@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl
 
+import charge_timer
 from common import TZ, UTC, charge_quarters, db, get_state, init_db, local, midnight, now, quarters, set_state, stamp
 from car import number, plan as calculate_plan, vehicle
 from notify import advice_rows, format_weekly, label
@@ -24,8 +25,10 @@ DEFAULT_PORT = 8788
 REFRESH_SECONDS = 60
 FORECAST_MAX_AGE = timedelta(hours=36)
 BODY_LIMIT = 4096
+TIMER_BODY_LIMIT = 256
 ONE_DAY = timedelta(days=1)
 PRICE_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+TIMER_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
 DEVICE_TOKEN_KEY = 'phone_device_token'
 API_TOKEN = re.compile(r'[A-Za-z0-9_-]{43,128}')
 DEVICE_TOKEN = re.compile(r'[!-~]{16,3072}')
@@ -34,6 +37,28 @@ log = logging.getLogger(__name__)
 
 def iso_utc(value):
     return value.astimezone(UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def timer_time(value):
+    if not isinstance(value, str) or not TIMER_TIME.fullmatch(value):
+        raise ValueError('Expected a UTC timestamp')
+    return datetime.fromisoformat(value[:-1] + '+00:00')
+
+
+def timer_window(body):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError('Duplicate timer field')
+        return fields
+
+    payload = json.loads(body.decode('utf-8'), object_pairs_hook=unique_fields)
+    if not isinstance(payload, dict) or set(payload) != {'start_at', 'end_at'}:
+        raise ValueError('Expected the start and end of the recommended window')
+    start, end = timer_time(payload['start_at']), timer_time(payload['end_at'])
+    if start >= end:
+        raise ValueError('Charging must end after it starts')
+    return start, end
 
 
 def cached_reading(at):
@@ -286,7 +311,8 @@ class PhoneStatus:
                 self._forecast, self._plan = forecast, charging_forecast(rows, at, reading, forecast_expires)
                 self._snapshot_key = key
             return {'battery': battery, 'plan': self._plan, 'forecast': self._forecast,
-                    'updated_at': iso_utc(at), 'refreshing': self._refresh_lock.locked()}
+                    'updated_at': iso_utc(at), 'refreshing': self._refresh_lock.locked(),
+                    'charge_timer_available': bool(charge_timer.configured())}
 
     def refresh(self):
         # A parked car or slow provider must not tie up duplicate refreshes.
@@ -349,6 +375,47 @@ class PhoneHandler(BaseHTTPRequestHandler):
             return None
         return int(values[0])
 
+    def _charge_timer(self, body):
+        if self.headers.get_content_type() != 'application/json':
+            return self._json(415, {'status': 'invalid', 'message': 'Use application/json.'})
+        try:
+            start, end = timer_window(body)
+        except ValueError:
+            return self._json(400, {'status': 'invalid', 'message': 'Provide the recommended start and end in UTC.'})
+        if not charge_timer.configured():
+            return self._json(503, {'status': 'unavailable', 'message': 'The Polestar charge timer is unavailable.'})
+
+        if not self.server.charge_timer_lock.acquire(blocking=False):
+            return self._json(409, {'status': 'conflict', 'message': 'A charge timer request is already in progress.'})
+        try:
+            at = now()
+            plan = self.server.status.snapshot(at)['plan']
+            try:
+                expires = timer_time(plan.get('valid_until'))
+            except ValueError:
+                expires = at
+            # Compare the exact user-confirmed window against the current recommendation.
+            checked_at = now()
+            if (plan.get('start_at') != iso_utc(start) or plan.get('end_at') != iso_utc(end)
+                    or checked_at >= min(expires, start)):
+                return self._json(409, {'status': 'conflict',
+                                        'message': 'The recommended window has changed or expired. Refresh and review it.'})
+            try:
+                outcome = charge_timer.apply_window(start, end, checked_at)
+            except Exception:
+                # The provider might have saved the timer before an unexpected error. Do not retry on the phone.
+                log.warning('The charge timer result could not be verified')
+                outcome = None
+            if isinstance(outcome, dict):
+                status, message = outcome.get('status'), outcome.get('message')
+                codes = {'verified': 200, 'already_saved': 200, 'unverified': 200, 'conflict': 409, 'unavailable': 503}
+                if isinstance(status, str) and status in codes and isinstance(message, str) and message:
+                    return self._json(codes[status], {'status': status, 'message': message})
+            return self._json(200, {'status': 'unverified',
+                                    'message': 'The timer could not be verified. Check it in the car before trying again.'})
+        finally:
+            self.server.charge_timer_lock.release()
+
     def _dispatch(self, method):
         try:
             if not self._authorized():
@@ -356,7 +423,8 @@ class PhoneHandler(BaseHTTPRequestHandler):
             length = self._length()
             if length is None:
                 return self._json(400, {'error': 'Invalid request length.'})
-            if length > BODY_LIMIT:
+            limit = TIMER_BODY_LIMIT if self.path == '/v1/charge-timer' else BODY_LIMIT
+            if length > limit:
                 return self._json(413, {'error': 'Request body is too large.'})
             body = self.rfile.read(length) if length else b''
             if len(body) != length:
@@ -366,6 +434,10 @@ class PhoneHandler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.status.snapshot())
             if method == 'POST' and self.path == '/v1/refresh' and length == 0:
                 return self._json(200, self.server.status.refresh())
+            if self.path == '/v1/charge-timer':
+                if method != 'POST':
+                    return self._json(400, {'status': 'invalid', 'message': 'This endpoint only accepts POST.'})
+                return self._charge_timer(body)
             path, _, query = self.path.partition('?')
             if path in {'/v1/prices', '/v1/history', '/v1/accuracy'}:
                 if method != 'GET' or length:
@@ -416,6 +488,7 @@ def make_server(token, port=DEFAULT_PORT, status=None):
     server = ThreadingHTTPServer(('127.0.0.1', port), PhoneHandler)
     server.api_token = token.encode('ascii')
     server.status = status if status is not None else PhoneStatus()
+    server.charge_timer_lock = threading.Lock()
     return server
 
 
@@ -427,8 +500,15 @@ def main():
             raise ValueError('PHONE_API_PORT must be between 1 and 65535.')
         with make_server(os.getenv('PHONE_API_TOKEN', '').strip(), port) as server:
             init_db()
-            log.info('Phone API listening on loopback port %s', port)
-            server.serve_forever()
+            stop = threading.Event()
+            cleanup = threading.Thread(target=charge_timer.cleanup_loop, args=(stop,),
+                                       name='charge-timer-cleanup', daemon=True)
+            cleanup.start()
+            try:
+                log.info('Phone API listening on loopback port %s', port)
+                server.serve_forever()
+            finally:
+                stop.set()
     except ValueError:
         log.error('Invalid PHONE_API_PORT or PHONE_API_TOKEN. Generate the token with secrets.token_urlsafe(32).')
         return 2

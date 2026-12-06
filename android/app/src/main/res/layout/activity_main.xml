@@ -52,6 +52,13 @@
                             android:layout_marginTop="2dp" />
                     </LinearLayout>
                 </LinearLayout>
+                <com.google.android.material.button.MaterialButton android:id="@+id/apply_charge_timer"
+                    style="@style/ForecastAction" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:layout_marginTop="6dp"
+                    android:text="@string/charge_timer_apply" android:visibility="gone" />
+                <TextView android:id="@+id/charge_timer_status" style="@style/ForecastMeta"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite" android:visibility="gone" />
                 <TextView android:id="@+id/sync_status" style="@style/ForecastMeta"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:layout_marginTop="8dp" android:accessibilityLiveRegion="polite" />

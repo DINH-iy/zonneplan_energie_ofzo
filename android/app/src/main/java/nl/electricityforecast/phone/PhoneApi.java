@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -50,6 +51,12 @@ final class PhoneApi {
                 MAX_PRICE_RESPONSE, cancellation);
     }
 
+    JSONObject applyChargeTimer(Instant start, Instant end) throws IOException, JSONException {
+        byte[] body = new JSONObject().put("start_at", start.toString()).put("end_at", end.toString())
+                .toString().getBytes(StandardCharsets.UTF_8);
+        return request("POST", "/v1/charge-timer", body, 45000, MAX_RESPONSE, null, true);
+    }
+
     private JSONObject request(String method, String path, byte[] body, int readTimeout)
             throws IOException, JSONException {
         return request(method, path, body, readTimeout, MAX_RESPONSE, null);
@@ -57,6 +64,11 @@ final class PhoneApi {
 
     private JSONObject request(String method, String path, byte[] body, int readTimeout,
                                int maxResponse, Cancellation cancellation) throws IOException, JSONException {
+        return request(method, path, body, readTimeout, maxResponse, cancellation, false);
+    }
+
+    private JSONObject request(String method, String path, byte[] body, int readTimeout, int maxResponse,
+                               Cancellation cancellation, boolean chargeTimer) throws IOException, JSONException {
         HttpsURLConnection connection = (HttpsURLConnection) settings.origin.resolve(path)
                 .toURL().openConnection();
         try {
@@ -82,21 +94,46 @@ final class PhoneApi {
                 }
             }
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new HttpError(status);
+            if (status < 200 || status >= 300) {
+                String detail = chargeTimer && (status == 409 || status == 503) ? timerError(connection, status) : "";
+                throw new HttpError(status, detail);
+            }
             try (InputStream input = connection.getInputStream()) {
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > maxResponse) throw new IOException("Response too large");
-                    output.write(buffer, 0, count);
-                }
-                return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
+                return readJson(input, maxResponse);
             }
         } finally {
             connection.disconnect();
             if (cancellation != null) cancellation.detach(connection);
         }
+    }
+
+    private static String timerError(HttpsURLConnection connection, int status) {
+        try (InputStream input = connection.getErrorStream()) {
+            if (input == null) return "";
+            JSONObject reply = readJson(input, 8192);
+            String expected = status == 409 ? "conflict" : "unavailable";
+            return expected.equals(reply.optString("status")) ? timerMessage(reply) : "";
+        } catch (IOException | JSONException ex) {
+            return "";
+        }
+    }
+
+    static String timerMessage(JSONObject reply) {
+        Object value = reply.opt("message");
+        if (!(value instanceof String)) return "";
+        String text = ((String) value).replaceAll("\\p{C}", " ").trim();
+        return text.length() <= 240 ? text : "";
+    }
+
+    private static JSONObject readJson(InputStream input, int maxResponse) throws IOException, JSONException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            if (output.size() + count > maxResponse) throw new IOException("Response too large");
+            output.write(buffer, 0, count);
+        }
+        return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
     }
 
     static final class Cancellation {
@@ -124,10 +161,12 @@ final class PhoneApi {
 
     static final class HttpError extends IOException {
         final int status;
+        final String detail;
 
-        HttpError(int status) {
+        HttpError(int status, String detail) {
             super("HTTP " + status);
             this.status = status;
+            this.detail = detail;
         }
     }
 }

@@ -71,3 +71,20 @@ Open the app and save its connection settings before sending the test so it can 
 ```bash
 sudo journalctl -u electricity-phone-api.service -u electricity-phone-push.service -n 50 --no-pager
 ```
+
+## 5. Optional Polestar charge timer
+
+The **Apply next window** button uses the unofficial Polestar client for the car's daily AC timer. This is separate from the Data Portal read connection. On a Pi with Python 3.12 or newer, install the optional client with the app's Python environment.
+
+```bash
+sudo /opt/electricity-forecast/.venv/bin/python -m pip install -r /opt/electricity-forecast/requirements-polestar-timer.txt
+sudo nano /opt/electricity-forecast/.env
+```
+
+Set `POLESTAR_TIMER_ENABLED=1`, `POLESTAR_TIMER_EMAIL`, and `POLESTAR_TIMER_PASSWORD` in the Pi's private `.env`. Use the regular Polestar account. If it lists several cars, set `POLESTAR_TIMER_VIN` to select one. The library may require a sign-in through the official Polestar site first if the account requests a one-time code. [Unofficial Polestar client release](https://github.com/kildahldev/unofficial-polestar-api/releases/tag/v0.3.3)
+
+```bash
+sudo systemctl restart electricity-phone-api.service
+```
+
+Refresh the Android app, confirm the date and times, and look for the result of reading the schedule back. A different active timer blocks the change. The car's timer repeats daily and applies wherever it uses AC charging. The Pi attempts to restore the prior disabled timer after the selected window if the times still match. If the Pi or car is offline, the timer can repeat. Use **Opladen** in the official Polestar app to see or change it directly. [Polestar charging FAQ](https://www.polestar.com/nl/support/faq/home-charging/)

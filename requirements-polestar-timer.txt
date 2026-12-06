@@ -1,0 +1,2 @@
+# Optional charge-timer support. Requires Python 3.12 or newer.
+unofficial-polestar-api==0.3.3
