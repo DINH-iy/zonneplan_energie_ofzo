@@ -130,10 +130,10 @@ def commute_slots(day, departure, returned):
                  for minute in (departure, returned))
 
 
-def trip_energy(weather, ts):
+def trip_energy(weather, ts, distance):
     # Conservative unknown-weather fallback: 0°C and 5 m/s.
     wind, _, temperature, _ = weather.get(ts // 3600 * 3600, (5, 0, 0, 100))
-    return commute_kwh(temperature, wind)
+    return commute_kwh(temperature, wind, distance)
 
 
 def charging_schedule(costs, available, grid_per_quarter, efficiency, trips, initial, minimum, maximum):
@@ -201,6 +201,11 @@ def plan(rows, at=None, *, reading=None):
     if departure >= returned:
         raise ValueError('Departure must be before return on the same day')
     commute_days = {int(v) for v in os.getenv('COMMUTE_DAYS', '0,1,2,3,4').split(',')}
+    distance = number('COMMUTE_ONE_WAY_KM', 65)
+    outbound_km = number('COMMUTE_OUTBOUND_KM', distance)
+    return_km = number('COMMUTE_RETURN_KM', distance)
+    if not (0 < outbound_km <= 2000 and 0 < return_km <= 2000):
+        raise ValueError('Commute distances must be positive')
     current = stamp(at)
     observed = car.get('updated')
     if type(observed) is int and 0 < observed < current:
@@ -231,7 +236,8 @@ def plan(rows, at=None, *, reading=None):
                 leave, arrive = commute_slots(day, departure, returned)
                 if leave >= arrive:
                     return dict(status='The configured commute times overlap when the clocks change.', car=car)
-                schedule[day] = (leave, arrive, trip_energy(weather, leave), trip_energy(weather, arrive))
+                schedule[day] = (leave, arrive, trip_energy(weather, leave, outbound_km),
+                                 trip_energy(weather, arrive, return_km))
             leave, arrive, outbound, inbound = schedule[day]
             home = ts < leave or ts > arrive
             if not home:
@@ -253,6 +259,15 @@ def plan(rows, at=None, *, reading=None):
     minimum = np.asarray(minimum)
     grid_per_quarter = power / 4
     demand = np.cumsum(consumption)
+    commute = None
+    for leave, _, outbound, inbound in schedule.values():
+        if start <= leave <= rows[-1]['ts']:
+            round_trip = outbound + inbound
+            earlier_driving = float(demand[(leave - start) // 900]) - outbound
+            commute = dict(departure=leave, consumption_soc=round(100 * round_trip / cap, 1),
+                           arrival_soc_without_charge=round(100 * (initial - earlier_driving - round_trip) / cap, 1),
+                           arrival_reserve_soc=round(100 * reserve / cap, 1))
+            break
     # The commute floor applies away from home. At home the car can wait below reserve.
     # Permit initial SoC above the cap, while preventing additional overfilling.
     upper = np.maximum(limit, initial-demand)
@@ -272,7 +287,7 @@ def plan(rows, at=None, *, reading=None):
                       'If a trip is due soon, check the battery and charging options before leaving.')
         else:
             status = 'Could not confirm a safe one-hour charging plan. Refresh to try again.'
-        return dict(status=status, car=car)
+        return dict(status=status, car=car, commute=commute)
     soc = initial + efficiency * np.cumsum(energy) - demand
     sessions = []
     for i, grid in enumerate(energy):
@@ -318,12 +333,12 @@ def plan(rows, at=None, *, reading=None):
         if higher >= 2:
             reason = (f'Charge ahead: {higher} of the following {len(future)} days have average lower '
                       'price estimates above this first session. Extra energy now may avoid expensive charging later.')
-    return dict(status='ok', car=car, sessions=sessions,
+    return dict(status='ok', car=car, sessions=sessions, commute=commute,
                 first_reason='commute_reserve' if sessions and initial < reserve and np.any(minimum > 0) else None,
                 total_cost=sum(s['cost'] for s in sessions),
                 saving_vs_now=saving_vs_now,
                 reason=reason,
                 tomorrow_roundtrip_kwh=sum(v for r,v in zip(rows,consumption)
                     if local(r['ts']).date() == at.astimezone(TZ).date()+timedelta(days=1)),
-                assumptions='75 kWh usable / 10.6 kW / 65 km each way; verify route distance and capacity',
+                assumptions=f'{cap:g} kWh usable / {power:g} kW / {outbound_km:g} km out / {return_km:g} km back',
                 max_soc=limit/cap*100)

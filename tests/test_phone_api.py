@@ -59,7 +59,9 @@ class PhoneApiTests(unittest.TestCase):
                    'target_soc': 80, 'grid_kwh': 25, 'cost': 5}
         rows = [{'ts': ts, 'source': 'published'} for ts in range(session['start'], session['end'], 900)]
         planned = {'status': 'ok', 'sessions': [session], 'reason': 'Charge ahead: two expensive days.',
-                   'saving_vs_now': 1.25}
+                   'saving_vs_now': 1.25, 'commute': {'departure': session['end'],
+                                                    'consumption_soc': 31.7, 'arrival_soc_without_charge': 10.3,
+                                                    'arrival_reserve_soc': 5}}
         with patch('phone_api.latest', return_value={'issued': issued.isoformat()}), \
                 patch('phone_api.advice_rows', return_value=rows), \
                 patch('phone_api.format_weekly', return_value='**Outlook**\n€0.200/kWh\nReact to rate.'), \
@@ -83,6 +85,8 @@ class PhoneApiTests(unittest.TestCase):
                          (5, 25, 1.25))
         self.assertIn('03:00–06:00', data['plan']['window'])
         self.assertIn('€5.00', data['plan']['summary'])
+        self.assertEqual(data['commute'], {'departure_at': data['plan']['end_at'], 'consumption_soc': 31.7,
+                                           'arrival_soc_without_charge': 10.3, 'arrival_reserve_soc': 5})
         self.assertEqual(data['forecast'], {'issued_at': phone_api.iso_utc(issued),
                                            'summary': 'Outlook\n€0.200/kWh'})
         plan.assert_called_once()
@@ -143,6 +147,29 @@ class PhoneApiTests(unittest.TestCase):
             result = car_plan(rows, start, reading={'soc': 5, 'stale': False})
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(result['sessions'], [])
+
+    def test_arrival_reserve_allows_waiting_if_both_legs_leave_enough(self):
+        start = datetime(2026, 12, 6, 23, tzinfo=TZ)
+        rows = [dict(ts=stamp(start) + 900*i, p50=.40, p10=.40, p90=.40, source='published')
+                for i in range(84)]
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00',
+                    'CAR_USABLE_KWH': '75', 'RESERVE_SOC': '5',
+                    'COMMUTE_OUTBOUND_KM': '43', 'COMMUTE_RETURN_KM': '47'}
+        with (
+            patch.dict(os.environ, settings),
+            patch('car.commute_kwh', side_effect=lambda temperature, wind, distance: distance * .1),
+        ):
+            safe = car_plan(rows, start, reading={'soc': 20, 'stale': False})
+            below_floor = car_plan(rows, start, reading={'soc': 16, 'stale': False})
+
+        self.assertEqual(safe['status'], 'ok')
+        self.assertEqual(safe['sessions'], [])
+        self.assertEqual(safe['commute'], dict(departure=stamp(start + timedelta(hours=9)), consumption_soc=12.,
+                                               arrival_soc_without_charge=8., arrival_reserve_soc=5.))
+        self.assertEqual(below_floor['status'], 'ok')
+        self.assertEqual(below_floor['commute']['arrival_soc_without_charge'], 4.)
+        self.assertTrue(below_floor['sessions'])
+        self.assertTrue(all(session['end'] <= safe['commute']['departure'] for session in below_floor['sessions']))
 
     def test_insufficient_return_energy_does_not_offer_charging_while_away(self):
         start = datetime(2026, 12, 7, 12, tzinfo=TZ)

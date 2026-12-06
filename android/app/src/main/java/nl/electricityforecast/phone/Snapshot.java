@@ -46,6 +46,7 @@ final class Snapshot {
     final Double targetSoc;
     final String plan;
     final String forecast;
+    private final CommuteEstimate commute;
 
     Snapshot(JSONObject json) throws JSONException {
         this.json = json;
@@ -79,6 +80,7 @@ final class Snapshot {
         targetSoc = Double.isFinite(target) && target >= 0 && target <= 100 ? target : null;
         plan = nullableText(planJson, "summary");
         forecast = nullableText(forecastJson, "summary");
+        commute = CommuteEstimate.parse(json.optJSONObject("commute"));
     }
 
     String socText() {
@@ -107,6 +109,45 @@ final class Snapshot {
                 && chargeStarts != null && now.isBefore(chargeStarts)
                 && chargeEnds != null && chargeStarts.isBefore(chargeEnds)
                 && planExpiresAt != null && now.isBefore(planExpiresAt);
+    }
+
+    CommuteEstimate upcomingCommute(Instant now) {
+        return commute == null || batteryIsStale(now) || !now.isBefore(commute.departure) ? null : commute;
+    }
+
+    static final class CommuteEstimate {
+        final Instant departure;
+        final double consumption;
+        final double arrival;
+        final Double reserve;
+
+        private CommuteEstimate(Instant departure, double consumption, double arrival, Double reserve) {
+            this.departure = departure;
+            this.consumption = consumption;
+            this.arrival = arrival;
+            this.reserve = reserve;
+        }
+
+        private static CommuteEstimate parse(JSONObject json) {
+            if (json == null) return null;
+            Instant departure = instant(json, "departure_at");
+            Double consumption = finiteNumber(json, "consumption_soc");
+            Double arrival = finiteNumber(json, "arrival_soc_without_charge");
+            Double reserve = finiteNumber(json, "arrival_reserve_soc");
+            if (departure == null || consumption == null || consumption < 0 || arrival == null || arrival > 100) {
+                return null;
+            }
+            if (reserve != null && (reserve < 0 || reserve > 100)) reserve = null;
+            return new CommuteEstimate(departure, consumption, arrival, reserve);
+        }
+
+        boolean runsShort() {
+            return arrival < 0;
+        }
+
+        boolean belowReserve() {
+            return runsShort() || (reserve != null && arrival < reserve);
+        }
     }
 
     String chargeWindow(Instant now) {

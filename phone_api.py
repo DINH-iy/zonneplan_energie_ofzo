@@ -98,7 +98,7 @@ def charging_forecast(rows, at, reading, forecast_expires):
     result = {'window': None, 'target_soc': None, 'summary': None, 'valid_until': None,
               'start_at': None, 'end_at': None, 'duration_minutes': None, 'price_status': None,
               'average_price': None, 'session_cost': None, 'grid_kwh': None, 'saving_vs_now': None,
-              'first_reason': None}
+              'first_reason': None, 'commute': None}
     if reading is None:
         result['summary'] = 'Battery reading unavailable. Refresh to try the car again.'
         return result
@@ -114,6 +114,10 @@ def charging_forecast(rows, at, reading, forecast_expires):
         log.exception('Could not calculate the phone charging plan')
         result['summary'] = 'Charging plan unavailable. Check the Pi logs.'
         return result
+    commute = plan.get('commute')
+    if commute is not None:
+        result['commute'] = dict(commute, departure_at=iso_utc(datetime.fromtimestamp(commute['departure'], UTC)))
+        del result['commute']['departure']
     if plan['status'] != 'ok':
         result['summary'] = plan['status']
         return result
@@ -147,7 +151,7 @@ def charging_forecast(rows, at, reading, forecast_expires):
             'end_at': iso_utc(datetime.fromtimestamp(end, UTC)), 'duration_minutes': (end - start) // 60,
             'average_price': first['cost'] / first['grid_kwh'],
             'session_cost': round(first['cost'], 2), 'grid_kwh': round(first['grid_kwh'], 2),
-            'saving_vs_now': savings, 'first_reason': reason,
+            'saving_vs_now': savings, 'first_reason': reason, 'commute': result['commute'],
             'price_status': 'published' if all(ts in published for ts in range(start, end, 900)) else 'estimate'}
 
 
@@ -275,7 +279,7 @@ class PhoneStatus:
         self._last_refresh = float('-inf')
         self._snapshot_lock = threading.Lock()
         self._snapshot_key = None
-        self._forecast = self._plan = None
+        self._forecast = self._plan = self._commute = None
 
     def snapshot(self, at=None):
         at = at or now()
@@ -309,8 +313,9 @@ class PhoneStatus:
                     except (KeyError, TypeError, ValueError):
                         log.warning('The saved forecast could not be formatted for the phone')
                 self._forecast, self._plan = forecast, charging_forecast(rows, at, reading, forecast_expires)
+                self._commute = self._plan.pop('commute')
                 self._snapshot_key = key
-            return {'battery': battery, 'plan': self._plan, 'forecast': self._forecast,
+            return {'battery': battery, 'plan': self._plan, 'forecast': self._forecast, 'commute': self._commute,
                     'updated_at': iso_utc(at), 'refreshing': self._refresh_lock.locked(),
                     'charge_timer_available': bool(charge_timer.configured())}
 

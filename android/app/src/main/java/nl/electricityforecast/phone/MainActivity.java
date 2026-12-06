@@ -417,10 +417,32 @@ public final class MainActivity extends AppCompatActivity {
         String bill = window.isEmpty() || snapshot.chargeCost == null || snapshot.chargeEnergy == null ? ""
                 : getString(R.string.charge_bill, snapshot.chargeCost, snapshot.chargeEnergy);
         optionalText(R.id.charge_bill, bill);
+        renderCommute(snapshot, now);
         renderChargeTimer(settings, snapshot, now);
         String pushState = settings == null || !pushConfigured ? ""
                 : preferences.getString(Store.PUSH_MESSAGE, "Connecting push notifications…");
         optionalText(R.id.push_status, pushState);
+    }
+
+    private void renderCommute(Snapshot snapshot, Instant now) {
+        TextView view = findViewById(R.id.commute_estimate);
+        Snapshot.CommuteEstimate commute = snapshot == null ? null : snapshot.upcomingCommute(now);
+        if (commute == null) {
+            view.setVisibility(View.GONE);
+            return;
+        }
+
+        String departure = Snapshot.formatTime(commute.departure);
+        if (commute.runsShort()) {
+            view.setText(getString(R.string.commute_shortfall, commute.consumption));
+            view.setContentDescription(getString(R.string.commute_shortfall_description, departure, commute.consumption));
+        } else {
+            view.setText(getString(R.string.commute_estimate, commute.consumption, commute.arrival));
+            view.setContentDescription(getString(R.string.commute_estimate_description,
+                    departure, commute.consumption, commute.arrival));
+        }
+        view.setTextColor(getColor(commute.belowReserve() ? R.color.forecast_orange : R.color.forecast_muted));
+        view.setVisibility(View.VISIBLE);
     }
 
     private void renderChargeTimer(ConnectionSettings settings, Snapshot snapshot, Instant now) {

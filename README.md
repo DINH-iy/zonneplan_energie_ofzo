@@ -100,9 +100,9 @@ Configured defaults:
 | Days | Monday–Friday assumed |
 | Leave home / return home | **07:30 estimate** for your 08:50 arrival / 18:00 return |
 | Base consumption | 22 kWh/100 km estimate |
-| Reserve / charge cap | 20% / 90% |
+| Home arrival reserve / charge cap | 5% / 90% in the example configuration |
 
-Confirm `COMMUTE_ONE_WAY_KM`, battery capacity and departure time in `.env`. The route is stored as descriptive context; v1 does not perform road routing, live traffic or destination weather requests. Almere temperature/wind forecasts represent the commute approximately. Cold/heat/wind multipliers plus a 10% margin increase estimated driving consumption; these are configurable engineering heuristics, not measured Polestar physics.
+Confirm the distance, battery capacity, departure time and `RESERVE_SOC` in `.env`. Existing installations keep their configured reserve. Set `COMMUTE_OUTBOUND_KM` and `COMMUTE_RETURN_KM` for different route distances or use `COMMUTE_ONE_WAY_KM` for both. One mapped route was about 44.7 km out and 46.8 km back. Your odometer is the better input if you drive a different route. The app uses the Almere weather forecast at both trip times and a conservative consumption margin. It estimates the battery percentage used and the percentage left on arriving home without charging. [OpenStreetMap routing](https://routing.openstreetmap.de/about.html)
 
 When a Polestar reading is old, text `charge 42` in WhatsApp, replacing 42 with the dashboard value. For a terminal-only fallback:
 

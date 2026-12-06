@@ -50,6 +50,9 @@
                         <TextView android:id="@+id/charge_bill" style="@style/ForecastMeta"
                             android:layout_width="match_parent" android:layout_height="wrap_content"
                             android:layout_marginTop="2dp" />
+                        <TextView android:id="@+id/commute_estimate" style="@style/ForecastMeta"
+                            android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp" android:visibility="gone" />
                     </LinearLayout>
                 </LinearLayout>
                 <com.google.android.material.button.MaterialButton android:id="@+id/apply_charge_timer"

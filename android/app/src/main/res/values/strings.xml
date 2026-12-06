@@ -16,6 +16,10 @@
     <string name="charge_estimated_price">≈€%1$.3f/kWh</string>
     <string name="charge_bill">≈€%1$.2f · %2$.1f kWh</string>
     <string name="charge_below_reserve">Below reserve</string>
+    <string name="commute_estimate">Commute ≈%1$.0f%% · Home ≈%2$.1f%% without charging</string>
+    <string name="commute_shortfall">Commute ≈%1$.0f%% · Runs short without charging</string>
+    <string name="commute_estimate_description">Commute departing %1$s. Uses about %2$.0f percentage points. About %3$.1f percent on arrival home without charging.</string>
+    <string name="commute_shortfall_description">Commute departing %1$s. Uses about %2$.0f percentage points. Insufficient charge to get home without charging.</string>
     <string name="channel_name">Electricity forecasts and alerts</string>
     <string name="prices">Prices</string>
     <string name="trends">Trends</string>
