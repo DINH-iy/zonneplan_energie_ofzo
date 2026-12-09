@@ -129,7 +129,7 @@ class PhoneApiTests(unittest.TestCase):
         settings = {'CAR_USABLE_KWH': '75', 'CHARGER_KW': '10.6', 'CHARGE_EFFICIENCY': '.90',
                     'RESERVE_SOC': '20', 'MAX_SOC': '90', 'COMMUTE_DAYS': '0,1,2,3,4',
                     'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00'}
-        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=4):
+        with patch.dict(os.environ, settings), patch('car.planning_commute', return_value=(4, 4)):
             result = car_plan(rows, start, reading={'soc': 18, 'stale': False})
 
         self.assertEqual(result['status'], 'ok')
@@ -157,7 +157,7 @@ class PhoneApiTests(unittest.TestCase):
                     'COMMUTE_OUTBOUND_KM': '43', 'COMMUTE_RETURN_KM': '47'}
         with (
             patch.dict(os.environ, settings),
-            patch('car.commute_kwh', side_effect=lambda temperature, wind, distance: distance * .1),
+            patch('car.planning_commute', side_effect=lambda day, cfg, *_: (cfg.outbound_km * .1, cfg.return_km * .1)),
         ):
             safe = car_plan(rows, start, reading={'soc': 20, 'stale': False})
             below_floor = car_plan(rows, start, reading={'soc': 16, 'stale': False})
@@ -176,9 +176,40 @@ class PhoneApiTests(unittest.TestCase):
         rows = [dict(ts=stamp(start) + 900*i, p50=.40, p10=.40, p90=.40, source='published')
                 for i in range(48)]
         settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00', 'RESERVE_SOC': '20'}
-        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=4):
+        with patch.dict(os.environ, settings), patch('car.planning_commute', return_value=(4, 4)):
             result = car_plan(rows, start, reading={'soc': 18, 'stale': False})
         self.assertIn('remaining commute plus reserve', result['status'])
+        self.assertNotIn('sessions', result)
+
+    def test_exact_five_percent_can_wait_until_cheaper_power_after_getting_home(self):
+        start = datetime(2026, 12, 6, 22, tzinfo=TZ)
+        cheap = stamp(start.replace(day=7, hour=20))
+        end = stamp(start.replace(day=8, hour=8, minute=15))
+        rows = [dict(ts=ts, p50=.10 if cheap <= ts < cheap + 7200 else .40,
+                     p10=.10 if cheap <= ts < cheap + 7200 else .40,
+                     p90=.10 if cheap <= ts < cheap + 7200 else .40, source='published')
+                for ts in range(stamp(start), end, 900)]
+        settings = {'COMMUTE_DAYS': '0,1', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00',
+                    'CAR_USABLE_KWH': '75', 'RESERVE_SOC': '5'}
+        with patch.dict(os.environ, settings), patch('car.planning_commute', return_value=(4.5, 4.5)):
+            enough = car_plan(rows, start, reading={'soc': 17.0, 'stale': False})
+            below = car_plan(rows, start, reading={'soc': 16.9, 'stale': False})
+
+        self.assertEqual(enough['status'], 'ok')
+        self.assertEqual(enough['commute']['arrival_soc_without_charge'], 5.0)
+        self.assertGreaterEqual(enough['sessions'][0]['start'], cheap)
+        self.assertIsNone(enough['first_reason'])
+        self.assertEqual(below['status'], 'ok')
+        self.assertEqual(below['commute']['arrival_soc_without_charge'], 4.9)
+        self.assertLessEqual(below['sessions'][0]['end'], below['commute']['departure'])
+        self.assertEqual(below['first_reason'], 'commute_reserve')
+
+    def test_mid_drive_reading_waits_until_parked_for_plan(self):
+        at = datetime(2026, 12, 7, 8, 10, tzinfo=TZ)
+        settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'SCHOOL_ARRIVAL_TIME': '08:50'}
+        with patch.dict(os.environ, settings):
+            result = car_plan([], at, reading={'soc': 40, 'stale': False, 'updated': stamp(at)})
+        self.assertIn('Refresh once parked', result['status'])
         self.assertNotIn('sessions', result)
 
     def test_reading_predating_an_elapsed_trip_requires_refresh(self):

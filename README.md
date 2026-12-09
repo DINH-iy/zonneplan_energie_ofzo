@@ -99,10 +99,13 @@ Configured defaults:
 | Distance | **65 km each way placeholder**, replace with your actual route/odometer distance |
 | Days | Monday–Friday assumed |
 | Leave home / return home | **07:30 estimate** for your 08:50 arrival / 18:00 return |
+| School arrival / departure | 08:50 / 17:00 estimate |
 | Base consumption | 22 kWh/100 km estimate |
 | Home arrival reserve / charge cap | 5% / 90% in the example configuration |
 
-Confirm the distance, battery capacity, departure time and `RESERVE_SOC` in `.env`. Existing installations keep their configured reserve. Set `COMMUTE_OUTBOUND_KM` and `COMMUTE_RETURN_KM` for different route distances or use `COMMUTE_ONE_WAY_KM` for both. One mapped route was about 44.7 km out and 46.8 km back. Your odometer is the better input if you drive a different route. The app uses the Almere weather forecast at both trip times and a conservative consumption margin. It estimates the battery percentage used and the percentage left on arriving home without charging. [OpenStreetMap routing](https://routing.openstreetmap.de/about.html)
+Confirm the distance, battery capacity and commute times in `.env`. Set `RESERVE_SOC=5` if an existing installation still specifies a higher reserve. Set `COMMUTE_OUTBOUND_KM` and `COMMUTE_RETURN_KM` for different route distances or use `COMMUTE_ONE_WAY_KM` for both. One mapped route was about 44.7 km out and 46.8 km back. Use your odometer if you drive a different route. `SCHOOL_ARRIVAL_TIME` and `SCHOOL_DEPARTURE_TIME` accept minute precision. The two home times use quarter hours. [OpenStreetMap routing](https://routing.openstreetmap.de/about.html)
+
+One daily no-key weather request covers three parts of the commute. The two legs use the temperature, precipitation and headwind or tailwind forecast for the hours you are driving. During a weather outage the planner can use the Almere forecast and then a conservative cold-weather estimate. The battery figure shown for arriving home without charging includes a 10% energy margin. [Open-Meteo forecast API](https://open-meteo.com/en/docs)
 
 When a Polestar reading is old, text `charge 42` in WhatsApp, replacing 42 with the dashboard value. For a terminal-only fallback:
 
@@ -112,18 +115,22 @@ sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/ele
 
 Manual readings expire after 12 hours by default. For automatic readings, connect to the Polestar Data Portal below. A stale report includes the last known battery percentage and its measurement time when requested in WhatsApp.
 
-The seven-day optimizer chooses one-hour-or-longer sessions using the charger rate, efficiency, battery cap and commute times. It keeps both commute legs plus the reserve available before departure. While the schedule indicates the car is at home, it can wait below the reserve for a better price. Refresh if the battery reading predates a scheduled trip that has already passed. Future uncertainty adds `0.25 × (p90 − p10)` to the planning price. Recommendations list estimated grid kWh, cost and target battery level. A partial quarter may require stopping early.
+The seven-day optimizer chooses one-hour-or-longer sessions using the charger rate, efficiency, battery cap and commute times. If the estimated battery when you get home stays at or above 5%, the optimizer can wait until after that commute for cheaper power. If the estimate drops below the floor, it budgets both legs and the reserve before you leave. While the schedule indicates the car is parked at home, it can wait below the reserve for a better price. Refresh if the battery reading predates a scheduled trip that has already passed. Future uncertainty adds `0.25 × (p90 − p10)` to the planning price. Recommendations list estimated grid kWh, cost and target battery level. A partial quarter may require stopping early.
 
 Set `MAX_SOC=100` if you want the planner allowed to recommend a full battery ahead of costly days; otherwise it always respects the 90% cap. A full battery still cannot cover arbitrarily many commutes: energy needs and capacity take priority over price. The plan reports infeasibility if the commute and reserve cannot be met. For preconditioning, use the car's own departure timer; this app does not control cabin/battery heating.
 
-You can slowly adapt the baseline consumption from measured trips:
+With the Polestar Data Portal connected, the Pi automatically checks for fresh battery readings near the start and end of both drives. It matches the battery drop on both legs against the weather estimate available that morning. The portal provides battery snapshots. The commute is inferred from the schedule and can only be used when the readings line up and show no evidence of charging. If reads are missing, stale or indicate charging, the day is skipped. After five usable commute days, a bounded correction gradually adapts the forecast to your car. Set `COMMUTE_LEARNING=0` to stop the automatic collection and calibration.
+
+The SQLite database keeps the route forecasts, recent battery readings and accepted samples. The learner drops raw battery readings older than seven days and uses up to 40 recent samples from the past 90 days. The Pi never sends a car command to collect these readings.
+
+You can also adapt the starting consumption estimate from a measured trip:
 
 ```bash
 # Example only: 130 km consumed 29 battery kWh.
 sudo -u electricity-forecast /opt/electricity-forecast/.venv/bin/python /opt/electricity-forecast/main.py --trip 130 29
 ```
 
-This uses an 80/20 moving average; weather multipliers still apply, so use representative mild-weather measurements. The app does not infer actual trip energy from stale SoC.
+The manual command uses an 80/20 moving average. Use representative mild-weather measurements because the weather corrections apply separately. Updating the starting consumption estimate starts a new automatic calibration for that baseline.
 
 ### Automatic battery readings from the Polestar Data Portal
 
@@ -166,7 +173,7 @@ Entity names vary. The app reads state via the [Home Assistant REST API](https:/
 ## Learning and honest uncertainty
 
 1. Fetch today + tomorrow prices from **only** `https://epexprijzen.nl/api/v1/prices/zonneplan/quarterly`. Store the `t` timestamp and `price` as provided. Never add tax/VAT or convert from €/MWh. Negative prices remain valid. Missing quarters are not interpolated into training labels.
-2. Fetch [Open-Meteo](https://open-meteo.com/en/docs) hourly temperature, wind (m/s), shortwave radiation and cloud cover at 52.37, 5.21 for Almere. The commute planner uses this local forecast. A separate public batch fetches regional weather for the price model. Nine UTC forecast days cover the seven full Amsterdam days starting tomorrow. Hourly values are carried across four quarters, and forecast versions are retained by issue time.
+2. Fetch hourly temperature, wind (m/s), shortwave radiation and cloud cover at 52.37, 5.21 for Almere. Separate public batches fetch regional weather for the price model and route weather for the commute. Nine UTC forecast days cover the seven full Amsterdam days starting tomorrow. Hourly values are carried across four quarters, and forecast versions are retained by issue time. [Open-Meteo](https://open-meteo.com/en/docs)
 3. Score yesterday's blind prediction for today once Zonneplan quotes cover the full delivery day. Measure average absolute error and interval coverage. Catch up on older days when their data exists. The daily message uses the score for today, and the historical view uses completed delivery days.
 4. Retrain on available history **through today**; tomorrow's published prices are saved for advice but excluded from training targets until tomorrow. This prevents an artificially perfect next-day score.
 5. Predict seven full local days beginning tomorrow. The model uses calendar data, same-quarter price lags, Almere weather and, when the regional model wins validation, the three regional weather features below. Multi-day lag features recurse through earlier predicted days. Missing features use the model's native missing-value handling.
@@ -235,7 +242,8 @@ Add a 👍 or 👎 reaction to a new daily or weekly message to rate how useful 
 - `notify.py`: daily/cheap/weekly formatting and routing to the selected channel.
 - `whatsapp_service.py` / `whatsapp.py`: WhatsApp polling, the message queue and delivery.
 - `wa_templates.py` / `wa_commands.py`: scheduled templates and on-demand battery and forecast replies.
-- `car.py`: manual/optional HA SoC, commute energy and charge optimizer.
+- `car.py`: battery telemetry, commute energy and charge optimizer.
+- `commute_learning.py`: infer commute energy use from Polestar battery readings and calibrate the estimate.
 - `main.py`: scheduler, failure tracking, process lock and command-line actions.
 - `common.py`: configuration, SQLite schema, timezone and rotating logs.
 

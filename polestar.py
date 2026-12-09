@@ -62,6 +62,9 @@ def _battery_result(battery, at):
         raise PolestarError('Polestar did not return a valid battery measurement timestamp')
 
     result = dict(soc=soc, updated=updated, source='Polestar Data Portal')
+    connection = battery.get('chargerConnectionStatus')
+    if connection in ('CHARGER_CONNECTION_STATUS_CONNECTED', 'CHARGER_CONNECTION_STATUS_DISCONNECTED'):
+        result['charger_connected'] = connection == 'CHARGER_CONNECTION_STATUS_CONNECTED'
     for field, key in [('estimatedDistanceToEmptyKm', 'range_km'),
                        ('estimatedChargingTimeToFullMinutes', 'minutes_to_full')]:
         value = _number(battery.get(field))

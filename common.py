@@ -83,6 +83,8 @@ def db(path=None):
 
 
 def init_db():
+    from commute_learning import SCHEMA
+
     with db() as c:
         c.executescript('''
         CREATE TABLE IF NOT EXISTS prices(
@@ -100,6 +102,11 @@ def init_db():
           issued INTEGER NOT NULL, ts INTEGER NOT NULL, temperature REAL, wind REAL,
           solar REAL, cloud REAL, PRIMARY KEY(issued,ts));
         CREATE INDEX IF NOT EXISTS weather_time ON weather(ts,issued);
+        CREATE TABLE IF NOT EXISTS commute_weather(
+          issued INTEGER NOT NULL, ts INTEGER NOT NULL, temperature REAL NOT NULL,
+          outbound_headwind REAL NOT NULL, return_headwind REAL NOT NULL,
+          precipitation REAL NOT NULL, PRIMARY KEY(issued,ts));
+        CREATE INDEX IF NOT EXISTS commute_weather_time ON commute_weather(ts,issued);
         CREATE TABLE IF NOT EXISTS market_weather(
           issued INTEGER NOT NULL, ts INTEGER NOT NULL, dutch_solar REAL,
           north_sea_wind REAL, northern_german_wind REAL, PRIMARY KEY(issued,ts));
@@ -131,6 +138,7 @@ def init_db():
           created INTEGER NOT NULL, expires INTEGER NOT NULL, retry_at INTEGER NOT NULL,
           attempts INTEGER NOT NULL DEFAULT 0, sent INTEGER, failed INTEGER);
         ''')
+        c.executescript(SCHEMA)
 
 
 def get_state(key, default=None):

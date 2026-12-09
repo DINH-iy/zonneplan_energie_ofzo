@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import os
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
 import numpy as np
@@ -10,14 +11,27 @@ import requests
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import bmat, csc_matrix, diags, eye
 
-from common import TZ, db, get_state, local, now, set_state, stamp
-from model import weather_map
+from common import TZ, db, get_state, local, midnight, now, set_state, stamp
 from polestar import PolestarError, read_battery
 
 log = logging.getLogger(__name__)
 MIN_CHARGE_QUARTERS = 4
 PLANNING_SECONDS = 6.0
 ENERGY_TOLERANCE = 1e-6
+COMMUTE_ENERGY_BUFFER = 1.10
+COMMUTE_WEATHER_MAX_AGE = 36 * 3600
+
+
+@dataclass(frozen=True)
+class CommuteConfiguration:
+    departure: int
+    school_arrival: int
+    school_departure: int
+    returned: int
+    days: frozenset
+    outbound_km: float
+    return_km: float
+    base_kwh_per_100km: float
 
 
 def number(key, default):
@@ -67,7 +81,7 @@ def home_assistant_reading():
     return None
 
 
-def vehicle(at=None):
+def vehicle(at=None, *, polestar_only=False):
     """Use the newest Polestar, Home Assistant, or manual measurement."""
     at = at or now()
     try:
@@ -75,7 +89,16 @@ def vehicle(at=None):
     except PolestarError as exc:
         log.warning('%s', exc)
         direct = None
-    received = [reading for reading in (direct, home_assistant_reading())
+    if direct and not polestar_only:
+        from commute_learning import enabled, observe_battery
+
+        try:
+            if enabled():
+                observe_battery(direct, at, commute_configuration())
+        except Exception:
+            log.exception('Could not save battery telemetry for commute learning')
+    assistant_reading = None if polestar_only else home_assistant_reading()
+    received = [reading for reading in (direct, assistant_reading)
                 if reading and 0 < reading['updated'] <= stamp(at)]
     if received:
         # A manual entry may arrive while the network requests are in progress.
@@ -90,21 +113,23 @@ def vehicle(at=None):
             if result != cached:
                 c.execute("INSERT OR REPLACE INTO state VALUES('car_soc',?)", (json.dumps(result),))
     else:
-        result = get_state('car_soc')
+        result = None if polestar_only else get_state('car_soc')
+    if polestar_only:
+        result = direct
     if result:
         result['stale'] = not 0 <= stamp(at)-result['updated'] <= number('SOC_MAX_AGE_HOURS', 12)*3600
     return result
 
 
-def commute_kwh(temperature, wind, distance=None):
-    """Configurable engineering estimate, not a measured Polestar energy model."""
-    distance = distance if distance is not None else number('COMMUTE_ONE_WAY_KM', 65)
-    base = get_state('car_consumption', number('CAR_KWH_PER_100KM', 22))
-    # Cold cabin/battery and bidirectional wind add a conservative margin.
+def commute_kwh(temperature, distance, base, *, headwind=None, wind=5, rain=0):
+    """Estimate battery kWh before calibration and the planner's safety margin."""
+    # Cold cabin/battery heating, cooling, air drag and a wet road affect each leg.
     cold = min(0.45, max(0, 15-temperature) * 0.015)
     hot = min(0.10, max(0, temperature-25) * 0.01)
-    gust = min(0.15, max(0, wind-3) * 0.012)
-    return distance * base / 100 * (1+cold+hot+gust) * 1.10
+    drag = (min(0.15, max(0, wind-3) * 0.012) if headwind is None
+            else min(0.25, max(-0.10, headwind * 0.018)))
+    wet = min(0.08, rain * 0.025)
+    return distance * base / 100 * (1 + cold + hot + drag + wet)
 
 
 def record_trip(distance, kwh):
@@ -118,22 +143,102 @@ def record_trip(distance, kwh):
     set_state('car_consumption', previous * .8 + observed * .2)
 
 
-def clock(value):
+def clock(value, *, quarter_hour=True):
     h, m = map(int, value.split(':'))
-    if not 0 <= h <= 23 or not 0 <= m <= 59 or m % 15:
-        raise ValueError('Commute times must be HH:MM on quarter hours')
+    if not 0 <= h <= 23 or not 0 <= m <= 59 or (quarter_hour and m % 15):
+        raise ValueError('Use HH:MM for commute times, on quarter hours for home times')
     return h*60+m
 
 
-def commute_slots(day, departure, returned):
+def commute_configuration():
+    departure = clock(os.getenv('DEPARTURE_TIME', '07:30'))
+    returned = clock(os.getenv('RETURN_TIME', '18:00'))
+    if departure >= returned:
+        raise ValueError('Departure must be before return on the same day')
+    # Existing custom home schedules still work when school times are unset.
+    school_arrival = min(max(8 * 60 + 50, departure + 1), returned - 2)
+    school_departure = min(max(returned - 60, school_arrival + 1), returned - 1)
+    if os.getenv('SCHOOL_ARRIVAL_TIME'):
+        school_arrival = clock(os.environ['SCHOOL_ARRIVAL_TIME'], quarter_hour=False)
+    if os.getenv('SCHOOL_DEPARTURE_TIME'):
+        school_departure = clock(os.environ['SCHOOL_DEPARTURE_TIME'], quarter_hour=False)
+    if not departure < school_arrival <= school_departure < returned:
+        raise ValueError('Set school arrival and departure between the two home times')
+
+    days = frozenset(int(v) for v in os.getenv('COMMUTE_DAYS', '0,1,2,3,4').split(','))
+    if not days <= set(range(7)):
+        raise ValueError('COMMUTE_DAYS uses 0–6 for Monday–Sunday')
+    distance = number('COMMUTE_ONE_WAY_KM', 65)
+    outbound_km = number('COMMUTE_OUTBOUND_KM', distance)
+    return_km = number('COMMUTE_RETURN_KM', distance)
+    if not (0 < outbound_km <= 2000 and 0 < return_km <= 2000):
+        raise ValueError('Commute distances must be positive')
+    base = get_state('car_consumption', number('CAR_KWH_PER_100KM', 22))
+    if not math.isfinite(base) or base <= 0:
+        raise ValueError('Commute consumption must be positive and finite')
+    return CommuteConfiguration(departure, school_arrival, school_departure, returned,
+                                days, outbound_km, return_km, base)
+
+
+def commute_slots(day, *minutes):
     return tuple(stamp(datetime.combine(day, time(*divmod(minute, 60)), TZ))
-                 for minute in (departure, returned))
+                 for minute in minutes)
 
 
-def trip_energy(weather, ts, distance):
-    # Conservative unknown-weather fallback: 0°C and 5 m/s.
-    wind, _, temperature, _ = weather.get(ts // 3600 * 3600, (5, 0, 0, 100))
-    return commute_kwh(temperature, wind, distance)
+def commute_weather(start, end, at):
+    """Read the latest snapshot available at this origin for each target hour."""
+    start = start // 3600 * 3600
+    issued = stamp(at)
+    window = (start, end, issued - COMMUTE_WEATHER_MAX_AGE, issued)
+    with db() as c:
+        route = {row['ts']: row for row in c.execute(
+            'SELECT * FROM commute_weather WHERE ts>=? AND ts<? AND issued BETWEEN ? AND ? ORDER BY issued',
+            window)}
+        almere = {row['ts']: row for row in c.execute(
+            'SELECT * FROM weather WHERE ts>=? AND ts<? AND issued BETWEEN ? AND ? ORDER BY issued',
+            window)}
+    return route, almere
+
+
+def trip_energy(weather, start, end, distance, base, direction, require_route):
+    route, almere = weather
+    total = 0.
+    # Weight the hours by driving time when a leg spans more than one hour.
+    for hour in range(start // 3600 * 3600, end, 3600):
+        fraction = (min(end, hour + 3600) - max(start, hour)) / (end - start)
+        if hour in route:
+            row = route[hour]
+            total += commute_kwh(row['temperature'], distance * fraction, base,
+                                 headwind=row[direction], rain=row['precipitation'])
+        elif require_route:
+            return None
+        else:
+            # Use Almere weather when the corridor forecast is missing.
+            row = almere.get(hour)
+            temperature = row['temperature'] if row and row['temperature'] is not None else 0
+            wind = row['wind'] if row and row['wind'] is not None else 5
+            total += commute_kwh(temperature, distance * fraction, base, wind=wind)
+    return total
+
+
+def commute_estimates(day, config, at, weather=None, *, require_route=False):
+    """Calculate uncalibrated battery kWh for each leg, using its own driving hours."""
+    leave, arrive_school, leave_school, home = commute_slots(
+        day, config.departure, config.school_arrival, config.school_departure, config.returned)
+    if not leave < arrive_school <= leave_school < home:
+        raise ValueError('The configured commute times overlap when the clocks change')
+    if weather is None:
+        weather = commute_weather(leave, home, at)
+    outbound = trip_energy(weather, leave, arrive_school, config.outbound_km,
+                           config.base_kwh_per_100km, 'outbound_headwind', require_route)
+    inbound = trip_energy(weather, leave_school, home, config.return_km,
+                          config.base_kwh_per_100km, 'return_headwind', require_route)
+    return (outbound, inbound) if outbound is not None and inbound is not None else None
+
+
+def planning_commute(day, config, at, weather, factor):
+    estimates = commute_estimates(day, config, at, weather)
+    return tuple(value * factor * COMMUTE_ENERGY_BUFFER for value in estimates)
 
 
 def charging_schedule(costs, available, grid_per_quarter, efficiency, trips, initial, minimum, maximum):
@@ -191,39 +296,44 @@ def plan(rows, at=None, *, reading=None):
     cap = number('CAR_USABLE_KWH', 75)
     power = number('CHARGER_KW', 10.6)
     efficiency = number('CHARGE_EFFICIENCY', .90)
-    reserve = number('RESERVE_SOC', 20) / 100 * cap
+    reserve = number('RESERVE_SOC', 5) / 100 * cap
     limit = number('MAX_SOC', 90) / 100 * cap
     if not (10 <= cap <= 150 and 0 < power <= 22 and 0.5 <= efficiency <= 1
             and 0 <= reserve < limit <= cap):
         raise ValueError('Invalid vehicle capacity, charger, reserve or charge limit')
-    departure = clock(os.getenv('DEPARTURE_TIME', '07:30'))
-    returned = clock(os.getenv('RETURN_TIME', '18:00'))
-    if departure >= returned:
-        raise ValueError('Departure must be before return on the same day')
-    commute_days = {int(v) for v in os.getenv('COMMUTE_DAYS', '0,1,2,3,4').split(',')}
-    distance = number('COMMUTE_ONE_WAY_KM', 65)
-    outbound_km = number('COMMUTE_OUTBOUND_KM', distance)
-    return_km = number('COMMUTE_RETURN_KM', distance)
-    if not (0 < outbound_km <= 2000 and 0 < return_km <= 2000):
-        raise ValueError('Commute distances must be positive')
+    config = commute_configuration()
     current = stamp(at)
+    today = local(current).date()
+    if today.weekday() in config.days:
+        leave, school, leave_school, home = commute_slots(
+            today, config.departure, config.school_arrival, config.school_departure, config.returned)
+        if leave < current < school or leave_school < current < home:
+            return dict(status='A commute is scheduled now. Refresh once parked for a charging plan.', car=car)
     observed = car.get('updated')
     if type(observed) is int and 0 < observed < current:
         day = local(observed).date()
-        last_day = at.astimezone(TZ).date()
-        while day <= last_day:
-            if day.weekday() in commute_days and any(
-                    observed < leg < current for leg in commute_slots(day, departure, returned)):
-                return dict(status='The battery reading is from before a scheduled trip. Refresh it for a charging plan.',
-                            car=car)
+        while day <= today:
+            if day.weekday() in config.days:
+                leave, school, leave_school, home = commute_slots(
+                    day, config.departure, config.school_arrival, config.school_departure, config.returned)
+                # After arrival, a reading from early in the drive can overstate the parked battery.
+                crossed_departure = any(observed < leg < current for leg in (leave, leave_school))
+                incomplete_drive = any(observed < leg_end - 900 and leg_end <= current
+                                       for leg_end in (school, home))
+                if crossed_departure or incomplete_drive:
+                    return dict(status='The battery reading is from before a scheduled trip finished. '
+                                       'Refresh it for a charging plan.', car=car)
             day += timedelta(days=1)
 
     start = (current + 899) // 900 * 900
     rows = sorted([r for r in rows if r['ts'] >= start], key=lambda r: r['ts'])
     if not rows or rows[0]['ts'] != start or any(b['ts']-a['ts'] != 900 for a,b in zip(rows, rows[1:])):
         return dict(status='Charge plan unavailable: current/future quarter data has gaps.')
-    with db() as c:
-        weather = weather_map([dict(r) for r in c.execute('SELECT * FROM weather ORDER BY issued')], stamp(at))
+    from commute_learning import adjustment
+
+    weather = commute_weather(stamp(midnight(local(start).date())),
+                              stamp(midnight(local(rows[-1]['ts']).date() + timedelta(days=1))), at)
+    factor = adjustment(at, config, cap)
     consumption, available, minimum, costs = [], [], [], []
     schedule = {}
     for row in rows:
@@ -231,13 +341,16 @@ def plan(rows, at=None, *, reading=None):
         day = local(ts).date()
         trip = required = 0
         home = True
-        if day.weekday() in commute_days:
+        if day.weekday() in config.days:
             if day not in schedule:
-                leave, arrive = commute_slots(day, departure, returned)
+                leave, arrive = commute_slots(day, config.departure, config.returned)
                 if leave >= arrive:
                     return dict(status='The configured commute times overlap when the clocks change.', car=car)
-                schedule[day] = (leave, arrive, trip_energy(weather, leave, outbound_km),
-                                 trip_energy(weather, arrive, return_km))
+                try:
+                    outbound, inbound = planning_commute(day, config, at, weather, factor)
+                except ValueError as exc:
+                    return dict(status=f'Charge plan unavailable: {exc}.', car=car)
+                schedule[day] = (leave, arrive, outbound, inbound)
             leave, arrive, outbound, inbound = schedule[day]
             home = ts < leave or ts > arrive
             if not home:
@@ -260,12 +373,15 @@ def plan(rows, at=None, *, reading=None):
     grid_per_quarter = power / 4
     demand = np.cumsum(consumption)
     commute = None
+    charge_needed_for_next_commute = False
     for leave, _, outbound, inbound in schedule.values():
         if start <= leave <= rows[-1]['ts']:
             round_trip = outbound + inbound
             earlier_driving = float(demand[(leave - start) // 900]) - outbound
+            arrival_soc = 100 * (initial - earlier_driving - round_trip) / cap
+            charge_needed_for_next_commute = initial - earlier_driving - round_trip < reserve - ENERGY_TOLERANCE
             commute = dict(departure=leave, consumption_soc=round(100 * round_trip / cap, 1),
-                           arrival_soc_without_charge=round(100 * (initial - earlier_driving - round_trip) / cap, 1),
+                           arrival_soc_without_charge=math.floor(arrival_soc * 10 + 1e-8) / 10,
                            arrival_reserve_soc=round(100 * reserve / cap, 1))
             break
     # The commute floor applies away from home. At home the car can wait below reserve.
@@ -334,11 +450,12 @@ def plan(rows, at=None, *, reading=None):
             reason = (f'Charge ahead: {higher} of the following {len(future)} days have average lower '
                       'price estimates above this first session. Extra energy now may avoid expensive charging later.')
     return dict(status='ok', car=car, sessions=sessions, commute=commute,
-                first_reason='commute_reserve' if sessions and initial < reserve and np.any(minimum > 0) else None,
+                first_reason='commute_reserve' if sessions and charge_needed_for_next_commute else None,
                 total_cost=sum(s['cost'] for s in sessions),
                 saving_vs_now=saving_vs_now,
                 reason=reason,
                 tomorrow_roundtrip_kwh=sum(v for r,v in zip(rows,consumption)
                     if local(r['ts']).date() == at.astimezone(TZ).date()+timedelta(days=1)),
-                assumptions=f'{cap:g} kWh usable / {power:g} kW / {outbound_km:g} km out / {return_km:g} km back',
+                assumptions=f'{cap:g} kWh usable / {power:g} kW / {config.outbound_km:g} km out / '
+                            f'{config.return_km:g} km back',
                 max_soc=limit/cap*100)

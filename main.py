@@ -68,9 +68,9 @@ def daily_job(at=None, *, summarize=True):
                 log.warning('Could not update the phone battery reading (%s)', type(exc).__name__)
         daily(advice_rows(at), at)
     flush()
-    # Regional weather is optional during outages. Track its failure streak but
-    # avoid rerunning the whole job hourly when only that input is unavailable.
-    complete = all(success for source, success in status.items() if source != 'market_weather')
+    # Optional weather feeds fall back without rerunning the daily job hourly.
+    complete = all(success for source, success in status.items()
+                   if source not in {'market_weather', 'commute_weather'})
     set_state('daily_attempt', dict(day=at.astimezone(TZ).date().isoformat(),
                                     at=stamp(at), complete=complete))
     log.info('Daily job finished; source health: %s', status)
@@ -80,6 +80,18 @@ def tick(at=None):
     at = at or now()
     dt = at.astimezone(TZ)
     day = dt.date().isoformat()
+    from commute_learning import can_poll, poll as poll_commute
+
+    if can_poll():
+        try:
+            from car import commute_configuration, commute_estimates, number, vehicle
+
+            poll_commute(at, commute_configuration(), battery_kwh=number('CAR_USABLE_KWH', 75),
+                         commute_estimates=lambda day, config, cutoff: commute_estimates(
+                             day, config, cutoff, require_route=True),
+                         read_vehicle=lambda: vehicle(at, polestar_only=True))
+        except Exception:
+            log.exception('Could not update Polestar commute learning')
     # Run immediately on a new install; thereafter catch up after 15:30 on boot.
     previous = get_state('daily_attempt')
     due = (dt.hour, dt.minute) >= DAILY_FORECAST_TIME

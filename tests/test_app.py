@@ -366,17 +366,25 @@ class AppTests(unittest.TestCase):
         self.assertIsNone(window(rows,4))
 
     def test_commute_weather_and_charge_ahead_of_expensive_days(self):
-        from car import commute_kwh, plan, record_soc
-        self.assertGreater(commute_kwh(-5,8),commute_kwh(20,1))
+        from car import COMMUTE_ENERGY_BUFFER, commute_configuration, commute_kwh, plan, record_soc
+        cfg = commute_configuration()
+        self.assertGreater(commute_kwh(-5, 55, 22, headwind=8, rain=1),
+                           commute_kwh(20, 55, 22, headwind=-5))
         at=datetime(2026,12,6,18,0,tzinfo=TZ) # Sunday before commute week
         record_soc(40,at)
         monday = at.date()+timedelta(days=1)
-        hours = [stamp(midnight(monday))+h*3600 for h in (7,18)]
+        hours = [stamp(midnight(monday))+h*3600 for h in (7, 8, 17, 18)]
         with db() as c:
             c.executemany('INSERT INTO weather VALUES(?,?,?,?,?,?)',
                           [(stamp(at), ts, 10., 3., 0., 100.) for ts in hours])
             c.executemany('INSERT INTO market_weather VALUES(?,?,?,?,?)',
                           [(stamp(at), ts, 0., 30., 30.) for ts in hours])
+            c.executemany('INSERT INTO commute_weather VALUES(?,?,?,?,?,?)', [
+                (stamp(at), hours[0], 10., 4., -2., 0.),
+                (stamp(at), hours[1], 10., 4., -2., 0.),
+                (stamp(at), hours[2], 15., 3., -4., 1.),
+                (stamp(at), hours[3], -10., 15., 20., 5.),
+            ])
         rows=[]
         for i in range(7*96):
             ts=stamp(at)+900*i
@@ -384,7 +392,9 @@ class AppTests(unittest.TestCase):
             rows.append(dict(ts=ts,p10=p,p50=p,p90=p,source='published'))
         result=plan(rows,at)
         self.assertEqual(result['status'],'ok')
-        self.assertAlmostEqual(result['tomorrow_roundtrip_kwh'], 2*commute_kwh(10,3))
+        out = commute_kwh(10, cfg.outbound_km, cfg.base_kwh_per_100km, headwind=4)
+        back = commute_kwh(15, cfg.return_km, cfg.base_kwh_per_100km, headwind=-4, rain=1)
+        self.assertAlmostEqual(result['tomorrow_roundtrip_kwh'], (out + back) * COMMUTE_ENERGY_BUFFER)
         early=[s for s in result['sessions'] if s['start']<stamp(midnight(date(2026,12,7)))+7*3600]
         self.assertTrue(early)
         self.assertGreater(max(s['target_soc'] for s in early),85)
@@ -409,7 +419,7 @@ class AppTests(unittest.TestCase):
                 price = .05 if i == 0 else .42
             rows.append(dict(ts=ts, p10=price, p50=price, p90=price, source='published' if published else 'estimate'))
         settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00', 'RESERVE_SOC': '20'}
-        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=4):
+        with patch.dict(os.environ, settings), patch('car.planning_commute', return_value=(4, 4)):
             result = plan(rows, at, reading={'soc': 20, 'stale': False})
             rows[1]['source'] = 'estimate'
             unconfirmed = plan(rows, at, reading={'soc': 20, 'stale': False})
@@ -428,7 +438,7 @@ class AppTests(unittest.TestCase):
         at = datetime(2026, 12, 7, 7, 15, tzinfo=TZ)
         rows = [dict(ts=stamp(at) + 900*i, p10=.30, p50=.30, p90=.30, source='published') for i in range(96)]
         settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00', 'RESERVE_SOC': '20'}
-        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=3):
+        with patch.dict(os.environ, settings), patch('car.planning_commute', return_value=(3, 3)):
             result = plan(rows, at, reading={'soc': 20, 'stale': False})
 
         self.assertIn('unavailable before the next trip', result['status'])
@@ -441,7 +451,7 @@ class AppTests(unittest.TestCase):
         rows = [dict(ts=stamp(at) + 900*i, p10=.30, p50=.30, p90=.30, source='published') for i in range(96)]
         settings = {'COMMUTE_DAYS': '0', 'DEPARTURE_TIME': '08:00', 'RETURN_TIME': '18:00',
                     'RESERVE_SOC': '20', 'MAX_SOC': '25'}
-        with patch.dict(os.environ, settings), patch('car.commute_kwh', return_value=1.7):
+        with patch.dict(os.environ, settings), patch('car.planning_commute', return_value=(1.7, 1.7)):
             result = plan(rows, at, reading={'soc': 21, 'stale': False})
 
         self.assertIn('No safe one-hour charging plan', result['status'])
